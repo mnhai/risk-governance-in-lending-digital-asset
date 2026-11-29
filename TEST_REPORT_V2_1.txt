@@ -1,0 +1,22 @@
+Offline validation report — V2.1
+
+Command:
+  python -m py_compile *.py
+  python -m unittest -v test_model.py
+
+Result:
+  Syntax compilation: PASS
+  Unit/integration tests: 8 passed, 0 failed
+
+Covered checks:
+  - Calibration and Monte Carlo path dimensions/validity
+  - Agent portfolio outputs and loss non-negativity
+  - APR accrual effect on Health Factor
+  - Main pipeline integration with mocked market/oracle/DEX inputs
+  - Exact empirical CVaR tail mass
+  - Wilson interval remains non-zero-width when no events are observed
+  - Terminal horizon-closeout slippage is included in reported costs
+  - A severe negative ETH price shock increases HF breach and Bad Debt
+
+Important scope:
+  These are offline tests using synthetic/mock inputs. They do not verify live Binance, Chainlink, Alchemy or Uniswap connectivity, nor validate model predictions against future outcomes.

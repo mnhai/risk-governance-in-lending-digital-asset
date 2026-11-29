@@ -1,0 +1,29 @@
+Offline validation report — V2.2 (Checkpoint 1)
+
+Command:
+  python -m py_compile *.py
+  python -m unittest -v test_model.py
+
+Result:
+  Syntax compilation: PASS
+  Unit/integration tests: 25 passed, 0 failed  (8 from V2.1 + 17 new)
+
+New coverage:
+  - Each limit (P(HF Breach), P(Liquidation), P(Bad Debt), CVaR99/InitialDebt) is enforced independently
+  - Liquidation limit binds even when Bad Debt and CVaR pass (the gap in the old rule)
+  - Wilson upper bound is stricter than the point estimate; HF limit can be disabled
+  - min_simulations_for_limit matches the Wilson upper bound at zero events
+  - select_optimal_ltv: largest feasible LTV + next-rejected reason; NO_FEASIBLE_LTV (no "closest" fallback);
+    grid-edge (censored) flag; non-monotone flag
+  - Liquidation-limit sensitivity is monotone in the limit
+  - Config validation for the new limits
+  - End-to-end (mock inputs): old rule -> 82% (grid edge); new rule -> lower LTV with P(Liquidation) upper bound <= limit;
+    max_liquidation_probability=0 -> optimal LTV is None, status NO_FEASIBLE_LTV
+  - High liquidation gas drives P(Liquidation) to 0 while P(HF Breach) stays high -> flagged by the HF limit
+  - risk_engine single-position wrapper works with default ModelConfig
+
+Important scope:
+  All results use synthetic/mock inputs and stylised Merton parameters (sigma 65%, lambda 3.5/yr, mu_J -11%),
+  NOT a calibration from live Binance/Chainlink/Alchemy data. Optimal-LTV numbers quoted from mock runs
+  (e.g. 82% -> 73%) illustrate the mechanism and must be re-run on real inputs.
+  The Streamlit dashboard (app.py) was compile-checked only; Streamlit is not installed in the test environment.
