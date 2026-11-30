@@ -36,9 +36,9 @@ st.markdown(
     .stApp { background: #0a111d; color: var(--ink); font-family: 'DM Sans', sans-serif; }
     [data-testid="stSidebar"], [data-testid="collapsedControl"] { display: none; }
     h1, h2, h3 { font-family: 'Space Grotesk', sans-serif !important; letter-spacing: -0.03em; }
-    .block-container { max-width: 1440px; padding-top: 2rem; padding-bottom: 3rem; }
+    .block-container { max-width: 1440px; padding-top: 1.35rem; padding-bottom: 2.5rem; }
     .brand { color: var(--mint); font: 700 0.82rem 'Space Grotesk', sans-serif; letter-spacing: .16em; text-transform: uppercase; }
-    .hero { padding: 1.7rem 2rem; margin: .5rem 0 1.5rem; border: 1px solid #263650; border-radius: 18px;
+    .hero { padding: 1.15rem 1.5rem; margin: .25rem 0 1rem; border: 1px solid #263650; border-radius: 16px;
             background: radial-gradient(ellipse at 90% 10%, #17384a 0, transparent 42%), linear-gradient(135deg, #121e30, #101a29); }
     .hero p { color: var(--muted); margin: .35rem 0 0; }
     .eyebrow { color: var(--mint); font-size: .76rem; font-weight: 700; letter-spacing: .13em; text-transform: uppercase; }
@@ -124,9 +124,9 @@ def _plotly_dark_layout(height: int = 380, margin_t: int = 44) -> dict:
 st.markdown(
     """
     <div class="hero">
-      <div class="eyebrow">AETHER RISK TERMINAL · ETH / FLEX / USD · ON-CHAIN · MONTE CARLO</div>
-      <h1 style="margin:.45rem 0 0">Crypto Lending Risk Engine</h1>
-      <p>Đánh giá rủi ro thanh lý và nợ xấu cho cấu trúc tài sản thế chấp <strong>ETH</strong> · nợ <strong>FLEX</strong> (định giá <strong>USD</strong>) để tối ưu <code>(LTV, LT*, LB*)</code> và <code>Max Debt Ceiling*</code>.</p>
+      <div class="eyebrow">AETHER RISK TERMINAL · ETH / FLEX / USD</div>
+      <h1 style="margin:.3rem 0 0">Crypto Lending Risk Engine</h1>
+      <p>Tối ưu <code>(LTV, LT*, LB*)</code> và <code>Max Debt Ceiling*</code> cho tài sản thế chấp <strong>ETH</strong> · nợ <strong>FLEX</strong> (<strong>USD</strong>).</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -311,8 +311,8 @@ with st.expander("⚙️ Tùy chỉnh lưới (LTV, LT, LB) & Tham số nâng ca
             help="Hệ số nhân quy mô vị thế borrower cơ sở (min_scale) cho bộ tối ưu hợp nhất và bảng rủi ro. Tăng lên (ví dụ 50x–100x) để kích hoạt tác động trượt giá thanh khoản.",
         )
 
-    st.caption("**Nhóm D · Chế độ Dữ liệu & Giới hạn Quản trị Rủi ro**")
-    d_c1, d_c2 = st.columns([1.0, 2.5])
+    st.caption("**Nhóm D · Chế độ Dữ liệu, Cú sốc Thanh khoản & Giới hạn Quản trị Rủi ro**")
+    d_c1, d_c2, d_c3 = st.columns([0.95, 1.15, 1.9])
     with d_c1:
         opt_offline_demo_mode = st.toggle(
             "Chế độ Demo Offline",
@@ -321,6 +321,13 @@ with st.expander("⚙️ Tùy chỉnh lưới (LTV, LT, LB) & Tham số nâng ca
             help="Dùng snapshot chuẩn Mainnet ngoại tuyến (không cần API/RPC) để demo hoặc chạy kiểm thử độc lập.",
         )
     with d_c2:
+        opt_haircut_enabled = st.toggle(
+            "Stress-test Rút thanh khoản LP (Haircut)",
+            value=False,
+            key="opt_haircut_enabled",
+            help="Nếu bật, khi ETH sập >= ngưỡng kích hoạt trong 24h hoặc từ đầu kỳ, độ sâu pool DEX bị cắt giảm tương ứng để mô phỏng LP rút thanh khoản.",
+        )
+    with d_c3:
         st.markdown(
             '<div class="opt-pills" style="margin-top:0.15rem">'
             '<span class="opt-pill"><strong>Động cơ mặc định:</strong> Truncated Downside Jumps · '
@@ -328,6 +335,37 @@ with st.expander("⚙️ Tùy chỉnh lưới (LTV, LT, LB) & Tham số nâng ca
             "</div>",
             unsafe_allow_html=True,
         )
+
+    opt_haircut_pct = 0.0
+    opt_haircut_trigger_pct = 15.0
+    if opt_haircut_enabled:
+        hc_c1, hc_c2, _ = st.columns([1.0, 1.0, 2.0])
+        with hc_c1:
+            opt_haircut_pct = float(
+                st.slider(
+                    "Mức cắt thanh khoản LP (%)",
+                    min_value=5,
+                    max_value=80,
+                    value=50,
+                    step=5,
+                    format="%d%%",
+                    key="opt_haircut_pct",
+                    help="Tỷ lệ thanh khoản DEX bị LP rút khỏi pool khi trigger xảy ra (tham chiếu thực tế: 40–60% trong cú sập 05/08/2024).",
+                )
+            )
+        with hc_c2:
+            opt_haircut_trigger_pct = float(
+                st.slider(
+                    "Ngưỡng ETH sập kích hoạt (%)",
+                    min_value=5,
+                    max_value=40,
+                    value=15,
+                    step=5,
+                    format="%d%%",
+                    key="opt_haircut_trigger_pct",
+                    help="Khi ETH giảm >= X% trong 24h trượt hoặc từ S0, cắt giảm thanh khoản DEX ngay lập tức.",
+                )
+            )
 
     st.markdown(
         """
@@ -440,6 +478,8 @@ if run_optimizer:
                         use_uniswap_v3_quoter=use_quoter_curve,
                         slippage_curve_notional_usd=q_notionals if use_quoter_curve else (),
                         slippage_curve_rates=q_rates if use_quoter_curve else (),
+                        liquidity_haircut_pct=(opt_haircut_pct / 100.0) if opt_haircut_enabled else 0.0,
+                        liquidity_haircut_trigger_pct=(opt_haircut_trigger_pct / 100.0) if opt_haircut_enabled else 0.15,
                     )
                     opt_cfg.validate()
 
@@ -454,12 +494,20 @@ if run_optimizer:
                     )
                     opt_base_pop = generate_borrower_population(replace(opt_cfg, borrower_collateral_scale=1.0))
 
+                    has_haircut_run = opt_cfg.liquidity_haircut_pct > 0.0
+
                     def _on_progress(done_idx: int, total_items: int, label: str) -> None:
                         frac = min(max(done_idx / max(total_items, 1), 0.0), 1.0)
-                        progress_bar.progress(
-                            frac * 0.95,
-                            text=f"Bước 1 (Tối ưu vi mô · {FIXED_N_SIMS:,} paths) {done_idx}/{total_items}: {label}",
-                        )
+                        if has_haircut_run:
+                            progress_bar.progress(
+                                frac * 0.52,
+                                text=f"[1/2 · LP Haircut -{opt_cfg.liquidity_haircut_pct:.0%}] {done_idx}/{total_items}: {label}",
+                            )
+                        else:
+                            progress_bar.progress(
+                                frac * 0.95,
+                                text=f"Bước 1 (Tối ưu vi mô · {FIXED_N_SIMS:,} paths) {done_idx}/{total_items}: {label}",
+                            )
 
                     frontier_df, candidates_df, opt_summary = optimize_hierarchical_ltv_debt_ceiling(
                         price_paths=opt_price_paths,
@@ -475,6 +523,34 @@ if run_optimizer:
                         rel_tol=0.025,
                         progress_callback=_on_progress,
                     )
+
+                    baseline_frontier_df = None
+                    baseline_summary = None
+                    if has_haircut_run:
+                        baseline_cfg = replace(opt_cfg, liquidity_haircut_pct=0.0)
+
+                        def _on_baseline_progress(done_idx: int, total_items: int, label: str) -> None:
+                            frac = min(max(done_idx / max(total_items, 1), 0.0), 1.0)
+                            progress_bar.progress(
+                                0.52 + frac * 0.44,
+                                text=f"[2/2 · Baseline 0% đối chứng] {done_idx}/{total_items}: {label}",
+                            )
+
+                        baseline_frontier_df, _, baseline_summary = optimize_hierarchical_ltv_debt_ceiling(
+                            price_paths=opt_price_paths,
+                            config=baseline_cfg,
+                            base_borrower_population=opt_base_pop,
+                            ltv_values=tuple(opt_ltv_grid),
+                            lt_values=tuple(opt_lt_grid),
+                            lb_values=tuple(opt_lb_grid),
+                            oracle_anchor_price=float(opt_oracle["oracle_price"]),
+                            min_scale=opt_min_scale,
+                            max_scale=opt_max_scale,
+                            max_iter=10,
+                            rel_tol=0.025,
+                            progress_callback=_on_baseline_progress,
+                        )
+
                     progress_bar.progress(0.98, text="Đang tổng hợp bảng rủi ro & độ nhạy (0 mô phỏng thêm)...")
 
                     unified_optimal_df = build_unified_ltv_results_table(
@@ -545,6 +621,8 @@ if run_optimizer:
                         "oracle_price": float(opt_oracle["oracle_price"]),
                         "min_scale": opt_min_scale,
                         "max_scale": opt_max_scale,
+                        "baseline_frontier_df": baseline_frontier_df,
+                        "baseline_summary": baseline_summary,
                         "timestamp": datetime.now().astimezone().strftime("%d/%m/%Y %H:%M:%S"),
                     }
                 except Exception as opt_err:
@@ -640,15 +718,22 @@ offline_pill_html = (
     if snapshot.get("is_offline_demo")
     else ""
 )
+haircut_pct_used = float(getattr(opt_cfg_used, "liquidity_haircut_pct", 0.0))
+haircut_trig_used = float(getattr(opt_cfg_used, "liquidity_haircut_trigger_pct", 0.15))
+crunch_rate_used = float(opt_summary.get("liquidity_crunch_rate", 0.0))
+haircut_pill_html = (
+    '<span class="opt-pill" style="border-color:#f59e0b;color:#fbbf24">'
+    f'<strong>LP Haircut: -{haircut_pct_used:.0%} (ETH ≤ -{haircut_trig_used:.0%}) · Kích hoạt {crunch_rate_used:.1%} paths</strong></span>'
+    if haircut_pct_used > 0.0
+    else ""
+)
 st.markdown(
     '<div class="opt-pills" style="margin:.15rem 0 .85rem">'
     f"{offline_pill_html}"
-    f'<span class="opt-pill">Cập nhật: <strong>{timestamp}</strong></span>'
+    f"{haircut_pill_html}"
     f'<span class="opt-pill">ETH Spot: <strong>${market_data["binance_eth_price"]:,.0f}</strong></span>'
-    f'<span class="opt-pill">Uniswap V3 TVL: <strong>${dex_data["liquidity_usd"]:,.0f}</strong></span>'
-    f'<span class="opt-pill">MC: <strong>{opt_cfg_used.n_sims:,} paths</strong></span>'
-    f'<span class="opt-pill">Borrow APR: <strong>{opt_cfg_used.borrow_apr:.0%}</strong></span>'
-    f'<span class="opt-pill">Optimal LTV: <strong>{opt_ltv_label}</strong> ({feasible_count}/{len(unified_optimal_df)} đạt ngưỡng)</span>'
+    f'<span class="opt-pill">Pool TVL: <strong>${dex_data["liquidity_usd"]:,.0f}</strong></span>'
+    f'<span class="opt-pill">Optimal LTV*: <strong>{opt_ltv_label}</strong> ({feasible_count}/{len(unified_optimal_df)} đạt ngưỡng)</span>'
     f'<span class="opt-pill">Max Debt Ceiling*: <strong>{max_cap_label}</strong></span>'
     "</div>",
     unsafe_allow_html=True,
@@ -669,83 +754,150 @@ frontier_tab, op_table_tab, sensitivity_tab, table_tab, inputs_tab = st.tabs(
 # ==============================================================================
 with frontier_tab:
     st.subheader("Tối ưu Phân cấp · (LTV, Max Debt Ceiling*)")
-    st.caption(
-        "Trên: Đường biên đánh đổi (LTV, Max Debt Ceiling*) với cặp (LT*, LB*) tối ưu nội sinh theo từng LTV · "
-        "Dưới: Bản đồ Pha Rủi ro 2D phân tách Vùng An toàn, Trần Thanh khoản DEX / Nợ xấu và Tường Biến động Giá (0 mô phỏng thêm)."
+    st.caption("Đường biên (LTV, Max Debt Ceiling*) với (LT*, LB*) tối ưu theo từng LTV và Bản đồ Pha Rủi ro 2D.")
+
+    baseline_frontier_df = opt_state.get("baseline_frontier_df")
+    baseline_summary = opt_state.get("baseline_summary")
+    has_baseline_cmp = (
+        haircut_pct_used > 0.0
+        and isinstance(baseline_summary, dict)
+        and isinstance(baseline_frontier_df, pd.DataFrame)
+        and not baseline_frontier_df.empty
     )
 
-    opt_ts = opt_state["timestamp"]
-    cf_mode_label = (
-        f"Dynamic CF (HF < {opt_cfg_used.hf_full_liquidation_threshold:.2f} → 100%)"
-        if opt_cfg_used.enable_dynamic_close_factor
-        else "Fixed CF (50%)"
-    )
+    def _fmt_usd_delta(diff_usd: float, base_usd: float) -> tuple[str, str]:
+        if abs(diff_usd) < 1.0:
+            return "Không đổi vs Baseline", "off"
+        sign = "-" if diff_usd < 0 else "+"
+        pct_part = f" ({diff_usd / base_usd:+.1%})" if base_usd > 0.0 else ""
+        return f"{sign}${abs(diff_usd):,.0f}{pct_part} vs Baseline", "normal"
 
-    pills_html = (
-        '<div class="opt-pills">'
-        f'<span class="opt-pill">LTV khả thi: <strong>{opt_summary["feasible_ltv_count"]}/{opt_summary["evaluated_ltv_count"]}</strong></span>'
-        f'<span class="opt-pill">Cặp hợp lệ: <strong>{opt_summary["valid_bundle_count"]}/{opt_summary["total_raw_bundles"]}</strong></span>'
-        f'<span class="opt-pill">Close Factor: <strong>{cf_mode_label}</strong></span>'
-        f'<span class="opt-pill">DEX Liquidity: <strong>${opt_cfg_used.dex_liquidity_usd:,.0f}</strong></span>'
-        f'<span class="opt-pill">Cập nhật: <strong>{opt_ts}</strong></span>'
-        "</div>"
-    )
+    base_hi_ltv = baseline_summary.get("highest_ltv") if has_baseline_cmp else None
+    base_max_cap = baseline_summary.get("max_capacity") if has_baseline_cmp else None
 
-    # --- Executive Summary Banner + 4 Optimizer KPI Cards ---
-    if opt_summary["status"] == "OPTIMAL_FOUND" and hi_ltv is not None and max_cap is not None:
-        st.markdown(
-            f"""
-            <div class="opt-banner">
-              <div class="opt-banner-title">Đường biên tối ưu (LTV, Max Debt Ceiling*): LTV tối đa {hi_ltv['LTV']:.0%} · Trần vay lớn nhất ${max_cap['Debt Ceiling (USD)']:,.0f}</div>
-              <p class="opt-banner-sub">Tại LTV tối đa {hi_ltv['LTV']:.0%}, cặp thanh lý tối ưu là LT* {hi_ltv['LT*']:.0%} · LB* {hi_ltv['LB*']:.0%} với Debt Ceiling* ${hi_ltv['Debt Ceiling (USD)']:,.0f} (Peak Slippage {hi_ltv['Peak Liquidation Slippage']:.2%}).</p>
-              {pills_html}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    k_c1, k_c2, k_c3, k_c4 = st.columns(4)
+    with k_c1:
+        ltv_cur_txt = f"{hi_ltv['LTV']:.0%}" if hi_ltv is not None else "Không có"
+        if has_baseline_cmp:
+            if hi_ltv is not None and base_hi_ltv is not None:
+                d_ltv_pp = (float(hi_ltv["LTV"]) - float(base_hi_ltv["LTV"])) * 100.0
+                if abs(d_ltv_pp) < 1e-6:
+                    ltv_delta_txt, ltv_delta_col = f"Giữ nguyên vs Baseline {base_hi_ltv['LTV']:.0%}", "off"
+                else:
+                    ltv_delta_txt, ltv_delta_col = f"{d_ltv_pp:+.0f} đ% (Baseline {base_hi_ltv['LTV']:.0%})", "normal"
+            elif hi_ltv is None and base_hi_ltv is not None:
+                ltv_delta_txt, ltv_delta_col = f"-{base_hi_ltv['LTV']:.0%} · Mất khả thi (Baseline {base_hi_ltv['LTV']:.0%})", "normal"
+            elif hi_ltv is not None:
+                ltv_delta_txt, ltv_delta_col = "Baseline không khả thi", "normal"
+            else:
+                ltv_delta_txt, ltv_delta_col = "Baseline cũng không khả thi", "off"
+        else:
+            if hi_ltv is not None:
+                ltv_delta_txt, ltv_delta_col = f"LT* {hi_ltv['LT*']:.0%} · LB* {hi_ltv['LB*']:.0%}", "off"
+            else:
+                ltv_delta_txt, ltv_delta_col = "Ngoài vùng khả thi", "off"
+        st.metric("Optimal LTV* tối đa", ltv_cur_txt, delta=ltv_delta_txt, delta_color=ltv_delta_col)
 
-        k_c1, k_c2, k_c3, k_c4 = st.columns(4)
-        with k_c1:
-            st.metric(
-                "Optimal LTV tối đa",
-                f"{hi_ltv['LTV']:.0%}",
-                delta=f"LT* {hi_ltv['LT*']:.0%} · LB* {hi_ltv['LB*']:.0%}",
+    with k_c2:
+        cur_max_dc = float(max_cap["Debt Ceiling (USD)"]) if max_cap is not None else 0.0
+        if has_baseline_cmp:
+            base_max_dc = float(base_max_cap["Debt Ceiling (USD)"]) if base_max_cap is not None else 0.0
+            dc_delta_txt, dc_delta_col = (
+                _fmt_usd_delta(cur_max_dc - base_max_dc, base_max_dc)
+                if (max_cap is not None or base_max_cap is not None)
+                else ("Cả hai không khả thi", "off")
             )
-        with k_c2:
-            hi_dc_delta = (
-                "Chạm biên trên tìm kiếm"
-                if hi_ltv.get("At Upper Bound")
-                else f"Scale {hi_ltv['Optimal Scale']:,.1f}x · Slip {hi_ltv['Peak Liquidation Slippage']:.2%}"
+        else:
+            dc_delta_txt = f"tại LTV {max_cap['LTV']:.0%}" if max_cap is not None else "—"
+            dc_delta_col = "off"
+        st.metric("Max Debt Ceiling* toàn lưới", f"${cur_max_dc:,.0f}", delta=dc_delta_txt, delta_color=dc_delta_col)
+
+    with k_c3:
+        if has_baseline_cmp:
+            ref_ltv = (
+                float(hi_ltv["LTV"])
+                if hi_ltv is not None
+                else (float(base_hi_ltv["LTV"]) if base_hi_ltv is not None else None)
             )
+            if ref_ltv is not None:
+                cur_ref_rows = frontier_df[np.isclose(frontier_df["LTV"].astype(float), ref_ltv)]
+                base_ref_rows = baseline_frontier_df[np.isclose(baseline_frontier_df["LTV"].astype(float), ref_ltv)]
+                cur_ref_dc = (
+                    float(cur_ref_rows.iloc[0]["Debt Ceiling (USD)"])
+                    if (not cur_ref_rows.empty and bool(cur_ref_rows.iloc[0]["Feasible"]))
+                    else 0.0
+                )
+                base_ref_dc = (
+                    float(base_ref_rows.iloc[0]["Debt Ceiling (USD)"])
+                    if (not base_ref_rows.empty and bool(base_ref_rows.iloc[0]["Feasible"]))
+                    else 0.0
+                )
+                ref_title = f"Debt Ceiling* tại LTV {ref_ltv:.0%}"
+                ref_val_txt = f"${cur_ref_dc:,.0f}" if (hi_ltv is not None) else "INFEASIBLE"
+                if cur_ref_dc > 0.0 or base_ref_dc > 0.0:
+                    ref_delta_txt, ref_delta_col = _fmt_usd_delta(cur_ref_dc - base_ref_dc, base_ref_dc)
+                else:
+                    ref_delta_txt, ref_delta_col = "Không khả thi", "off"
+            else:
+                ref_title, ref_val_txt, ref_delta_txt, ref_delta_col = (
+                    "Debt Ceiling* tại LTV*",
+                    "$0",
+                    "Không có LTV tham chiếu",
+                    "off",
+                )
+            st.metric(ref_title, ref_val_txt, delta=ref_delta_txt, delta_color=ref_delta_col)
+        else:
             st.metric(
-                "Debt Ceiling* tại LTV tối đa",
-                f"${hi_ltv['Debt Ceiling (USD)']:,.0f}",
-                delta=hi_dc_delta,
+                "Debt Ceiling* tại LTV*",
+                f"${hi_ltv['Debt Ceiling (USD)']:,.0f}" if hi_ltv is not None else "$0",
+                delta=(
+                    f"Peak Slippage {hi_ltv['Peak Liquidation Slippage']:.2%}"
+                    if hi_ltv is not None
+                    else "—"
+                ),
+                delta_color="off",
             )
-        with k_c3:
+
+    with k_c4:
+        if hi_ltv is not None:
             st.metric(
-                "Max Debt Ceiling* toàn lưới",
-                f"${max_cap['Debt Ceiling (USD)']:,.0f}",
-                delta=f"LTV {max_cap['LTV']:.0%} (LT* {max_cap['LT*']:.0%} · LB* {max_cap['LB*']:.0%})",
-            )
-        with k_c4:
-            st.metric(
-                "CVaR99 / Dư nợ (tại Max Debt Ceiling*)",
+                "CVaR99 / Dư nợ",
                 f"{hi_ltv['CVaR99/InitialDebt']:.2%}",
-                delta=f"P(BD) {hi_ltv['P(Bad Debt)']:.2%} · P(Liq) {hi_ltv['P(Liquidation)']:.2%}",
-                delta_color="inverse",
+                delta=f"P(Bad Debt) {hi_ltv['P(Bad Debt)']:.2%}",
+                delta_color="off",
             )
-    else:
-        st.markdown(
-            f"""
-            <div class="opt-banner opt-banner--warn">
-              <div class="opt-banner-title">Chưa tìm thấy mức LTV khả thi trên lưới hiện tại</div>
-              <p class="opt-banner-sub">Không có cặp (LTV, LT, LB) nào thỏa đồng thời ràng buộc cấu trúc và 4 giới hạn rủi ro. Hãy thử nới rộng lưới LTV thấp hơn hoặc bật Dynamic Close Factor.</p>
-              {pills_html}
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        else:
+            base_feas_cnt = int(baseline_summary.get("feasible_ltv_count", 0)) if has_baseline_cmp else 0
+            feas_delta = f"Baseline {base_feas_cnt} mốc khả thi" if has_baseline_cmp else "Không có LTV khả thi"
+            st.metric(
+                "LTV khả thi",
+                f"0/{int(opt_summary['evaluated_ltv_count'])}",
+                delta=feas_delta,
+                delta_color="normal" if (has_baseline_cmp and base_feas_cnt > 0) else "off",
+            )
+
+    if has_baseline_cmp:
+        if hi_ltv is not None and base_hi_ltv is not None and max_cap is not None and base_max_cap is not None:
+            ltv_shift_txt = (
+                f"giữ nguyên ở <strong>{hi_ltv['LTV']:.0%}</strong>"
+                if np.isclose(float(hi_ltv["LTV"]), float(base_hi_ltv["LTV"]))
+                else f"hạ từ <strong>{base_hi_ltv['LTV']:.0%} → {hi_ltv['LTV']:.0%}</strong>"
+            )
+            dc_diff_val = float(max_cap["Debt Ceiling (USD)"]) - float(base_max_cap["Debt Ceiling (USD)"])
+            dc_pct_val = dc_diff_val / max(float(base_max_cap["Debt Ceiling (USD)"]), 1e-9)
+            st.markdown(
+                f'<div class="insight-note"><strong>Đối chứng LP Haircut (-{haircut_pct_used:.0%}, kích hoạt {crunch_rate_used:.1%} paths):</strong> '
+                f'LTV* {ltv_shift_txt} · Max Debt Ceiling* <strong>{dc_diff_val:+,.0f} USD ({dc_pct_val:+.1%})</strong> vs. Baseline 0%.</div>',
+                unsafe_allow_html=True,
+            )
+        elif hi_ltv is None and base_hi_ltv is not None and base_max_cap is not None:
+            st.markdown(
+                f'<div class="insight-note"><strong>Đối chứng LP Haircut (-{haircut_pct_used:.0%}, kích hoạt {crunch_rate_used:.1%} paths):</strong> '
+                f'Đẩy toàn bộ lưới khỏi vùng khả thi (Baseline đạt LTV* <strong>{base_hi_ltv["LTV"]:.0%}</strong> · Max Debt Ceiling* <strong>${float(base_max_cap["Debt Ceiling (USD)"]):,.0f}</strong>).</div>',
+                unsafe_allow_html=True,
+            )
+    elif opt_summary["status"] != "OPTIMAL_FOUND":
+        st.warning("Chưa tìm thấy mức LTV khả thi trên lưới hiện tại — hãy hạ dải LTV hoặc bật Dynamic Close Factor.")
 
     st.markdown('<div style="height:.65rem"></div>', unsafe_allow_html=True)
 
@@ -774,16 +926,29 @@ with frontier_tab:
             for _, r in frontier_df.iterrows()
         ]
         show_bar_labels = len(frontier_df) <= 12
-        frontier_hover = [
-            (
+        base_by_ltv = (
+            {round(float(r["LTV"]), 6): r for _, r in baseline_frontier_df.iterrows()}
+            if has_baseline_cmp
+            else {}
+        )
+        frontier_hover = []
+        for _, r in frontier_df.iterrows():
+            ltv_k = round(float(r["LTV"]), 6)
+            base_line = ""
+            if has_baseline_cmp and ltv_k in base_by_ltv:
+                br = base_by_ltv[ltv_k]
+                b_dc = float(br["Debt Ceiling (USD)"])
+                c_dc = float(r["Debt Ceiling (USD)"])
+                diff_dc = c_dc - b_dc
+                diff_pct_txt = f" ({diff_dc / b_dc:+.1%})" if b_dc > 0.0 else ""
+                base_line = f"<br>Baseline (0% Haircut): ${b_dc:,.0f} · Δ {diff_dc:+,.0f} USD{diff_pct_txt}"
+            frontier_hover.append(
                 f"<b>LTV {r['LTV']:.0%} · LT* {r['LT*']:.0%} · LB* {r['LB*']:.0%}</b><br>"
-                f"Max Debt Ceiling*: ${r['Debt Ceiling (USD)']:,.0f}<br>"
+                f"Max Debt Ceiling*: ${r['Debt Ceiling (USD)']:,.0f}{base_line}<br>"
                 f"Scale: {r['Optimal Scale']:,.1f}x · Peak Slippage: {r['Peak Liquidation Slippage']:.2%}<br>"
                 f"P(Bad Debt): {r['P(Bad Debt)']:.2%} · CVaR99/Debt: {r['CVaR99/InitialDebt']:.2%}<br>"
                 f"Trạng thái: {r['Debt Ceiling Status']}"
             )
-            for _, r in frontier_df.iterrows()
-        ]
 
         fig_frontier = go.Figure()
         fig_frontier.add_trace(
@@ -804,6 +969,54 @@ with frontier_tab:
                 hovertemplate="%{customdata}<extra></extra>",
             )
         )
+        if has_baseline_cmp:
+            base_ordered = baseline_frontier_df.sort_values("LTV").reset_index(drop=True)
+            cur_by_ltv = {round(float(r["LTV"]), 6): r for _, r in frontier_df.iterrows()}
+            base_hover = []
+            for _, br in base_ordered.iterrows():
+                ltv_k = round(float(br["LTV"]), 6)
+                b_dc = float(br["Debt Ceiling (USD)"])
+                cr = cur_by_ltv.get(ltv_k)
+                c_dc = float(cr["Debt Ceiling (USD)"]) if cr is not None else 0.0
+                diff_dc = c_dc - b_dc
+                diff_pct_txt = f" ({diff_dc / b_dc:+.1%})" if b_dc > 0.0 else ""
+                base_hover.append(
+                    f"<b>Baseline 0% Haircut · LTV {br['LTV']:.0%}</b><br>"
+                    f"Baseline Debt Ceiling*: ${b_dc:,.0f}<br>"
+                    f"Sau Haircut (-{haircut_pct_used:.0%}): ${c_dc:,.0f}<br>"
+                    f"Chênh lệch: {diff_dc:+,.0f} USD{diff_pct_txt}"
+                )
+            fig_frontier.add_trace(
+                go.Scatter(
+                    x=base_ordered["LTV"] * 100.0,
+                    y=base_ordered["Debt Ceiling (USD)"],
+                    name="Baseline Debt Ceiling* (0% Haircut)",
+                    mode="lines+markers",
+                    line=dict(color="#38bdf8", width=2.4, dash="dash"),
+                    marker=dict(
+                        color="#38bdf8",
+                        size=7,
+                        symbol="diamond-open",
+                        line=dict(width=2, color="#38bdf8"),
+                    ),
+                    yaxis="y",
+                    customdata=base_hover,
+                    hovertemplate="%{customdata}<extra></extra>",
+                )
+            )
+            base_hi_ltv_line = baseline_summary.get("highest_ltv")
+            if base_hi_ltv_line is not None and (
+                hi_ltv is None or not np.isclose(float(base_hi_ltv_line["LTV"]), float(hi_ltv["LTV"]))
+            ):
+                fig_frontier.add_vline(
+                    x=float(base_hi_ltv_line["LTV"]) * 100.0,
+                    line_dash="dot",
+                    line_color="#38bdf8",
+                    line_width=2.0,
+                    annotation_text=f"Baseline LTV* {base_hi_ltv_line['LTV']:.0%}",
+                    annotation_position="top right",
+                    annotation_font=dict(size=10, color="#38bdf8"),
+                )
         fig_frontier.add_trace(
             go.Scatter(
                 x=frontier_df["LTV"] * 100.0,
@@ -848,8 +1061,13 @@ with frontier_tab:
             ),
         )
         st.plotly_chart(fig_frontier, use_container_width=True, key="chart_tab1_frontier")
+        baseline_note_extra = (
+            " Đường nét đứt màu xanh dương là mức <strong>Baseline (0% Haircut)</strong> — khoảng hở giữa đường này và đỉnh cột chính là phần hạn mức tín dụng bị mất do LP rút thanh khoản."
+            if has_baseline_cmp
+            else ""
+        )
         st.markdown(
-            '<div class="insight-note"><strong>Cách đọc:</strong> Cột viền vàng là <strong>Optimal LTV tối đa</strong>. Khi LTV tăng, thanh lý kích hoạt sớm hơn khiến <strong>Max Debt Ceiling*</strong> bị nén lại để giữ trượt giá DEX nằm trong ngưỡng cho phép.</div>',
+            f'<div class="insight-note"><strong>Cách đọc:</strong> Cột viền vàng là <strong>Optimal LTV tối đa</strong>. Khi LTV tăng, thanh lý kích hoạt sớm hơn khiến <strong>Max Debt Ceiling*</strong> bị nén lại để giữ trượt giá DEX nằm trong ngưỡng cho phép.{baseline_note_extra}</div>',
             unsafe_allow_html=True,
         )
     else:
@@ -1159,103 +1377,15 @@ with op_table_tab:
                     unsafe_allow_html=True,
                 )
 
-    # 2. Normalized 0-100% Grouped Horizontal Bar Comparison Chart
+    # 2. Normalized 0-100% Grouped Horizontal Bar Comparison Chart (inside collapsible expander)
     if hi_ltv is not None and max_cap is not None:
-        st.markdown('<div style="height:.9rem"></div>', unsafe_allow_html=True)
-        st.markdown('<p class="panel-head">So sánh Trực quan 2 Điểm Vận Hành</p>', unsafe_allow_html=True)
-        st.markdown(
-            '<p class="panel-sub">Chuẩn hóa theo tỷ lệ % so với mức cao nhất trong cặp để đặt các đơn vị ($ và %) cạnh nhau không méo tỷ lệ; nhãn trên thanh hiển thị đúng giá trị thực.</p>',
-            unsafe_allow_html=True,
-        )
-
-        op_metrics = [
-            ("LTV (%)", "LTV", lambda v: f"{v:.0%}"),
-            ("Max Debt Ceiling* ($)", "Debt Ceiling (USD)", lambda v: f"${v:,.0f}"),
-            ("Peak Slippage (%)", "Peak Liquidation Slippage", lambda v: f"{v:.2%}"),
-            ("P(Bad Debt) (%)", "P(Bad Debt)", lambda v: f"{v:.2%}"),
-            ("CVaR99 / Dư nợ (%)", "CVaR99/InitialDebt", lambda v: f"{v:.2%}"),
-        ]
-        y_labels = [m[0] for m in op_metrics]
-        hi_norm_vals, cap_norm_vals = [], []
-        hi_raw_texts, cap_raw_texts = [], []
-        for _, col_key, fmt_fn in op_metrics:
-            v_hi = float(hi_ltv[col_key])
-            v_cap = float(max_cap[col_key])
-            denom = max(abs(v_hi), abs(v_cap))
-            if denom <= 1e-12:
-                hi_norm_vals.append(0.0)
-                cap_norm_vals.append(0.0)
-            else:
-                hi_norm_vals.append((v_hi / denom) * 100.0)
-                cap_norm_vals.append((v_cap / denom) * 100.0)
-            hi_raw_texts.append(fmt_fn(v_hi))
-            cap_raw_texts.append(fmt_fn(v_cap))
-
-        fig_op_cmp = go.Figure()
-        fig_op_cmp.add_trace(
-            go.Bar(
-                y=y_labels,
-                x=hi_norm_vals,
-                orientation="h",
-                name="🎯 LTV Tối đa khả thi",
-                marker=dict(color="#62e6bd", opacity=0.9),
-                text=hi_raw_texts,
-                textposition="outside",
-                cliponaxis=False,
-                textfont=dict(size=11, color="#e8eef8"),
-                customdata=hi_raw_texts,
-                hovertemplate=(
-                    "<b>%{y}</b><br>"
-                    "🎯 LTV Tối đa khả thi: <b>%{customdata}</b><br>"
-                    "Tỷ lệ so với đỉnh cặp: %{x:.1f}%<extra></extra>"
-                ),
-            )
-        )
-        fig_op_cmp.add_trace(
-            go.Bar(
-                y=y_labels,
-                x=cap_norm_vals,
-                orientation="h",
-                name="🏦 Max Debt Ceiling* lớn nhất",
-                marker=dict(color="#38bdf8", opacity=0.9),
-                text=cap_raw_texts,
-                textposition="outside",
-                cliponaxis=False,
-                textfont=dict(size=11, color="#e8eef8"),
-                customdata=cap_raw_texts,
-                hovertemplate=(
-                    "<b>%{y}</b><br>"
-                    "🏦 Max Debt Ceiling* lớn nhất: <b>%{customdata}</b><br>"
-                    "Tỷ lệ so với đỉnh cặp: %{x:.1f}%<extra></extra>"
-                ),
-            )
-        )
-        fig_op_cmp.update_layout(**_plotly_dark_layout(height=360, margin_t=46))
-        fig_op_cmp.update_layout(
-            barmode="group",
-            bargap=0.26,
-            bargroupgap=0.10,
-            xaxis=dict(
-                title="Tỷ lệ so với mức cao nhất trong cặp (%)",
-                range=[0, 124],
-                ticksuffix="%",
-                gridcolor="rgba(35, 49, 73, 0.55)",
-                zerolinecolor="#233149",
-            ),
-            yaxis=dict(
-                autorange="reversed",
-                showgrid=False,
-            ),
-        )
-        st.plotly_chart(fig_op_cmp, use_container_width=True, key="chart_tab2_op_cmp")
-
+        st.markdown('<div style="height:.5rem"></div>', unsafe_allow_html=True)
         if np.isclose(float(hi_ltv["LTV"]), float(max_cap["LTV"])):
             st.markdown(
                 (
                     '<div class="insight-note"><strong>Điểm hội tụ không đánh đổi:</strong> '
-                    f'Cả hai mục tiêu đòn bẩy và quy mô hội tụ tại cùng một bộ tham số '
-                    f'<strong>LTV {hi_ltv["LTV"]:.0%} · LT* {hi_ltv["LT*"]:.0%} · LB* {hi_ltv["LB*"]:.0%}</strong> '
-                    f'(Max Debt Ceiling* <strong>${hi_ltv["Debt Ceiling (USD)"]:,.0f}</strong>) — đạt đồng thời đòn bẩy cao nhất và hạn mức cho vay lớn nhất.</div>'
+                    f'Cả hai mục tiêu hội tụ tại <strong>LTV {hi_ltv["LTV"]:.0%} · LT* {hi_ltv["LT*"]:.0%} · LB* {hi_ltv["LB*"]:.0%}</strong> '
+                    f'(Max Debt Ceiling* <strong>${hi_ltv["Debt Ceiling (USD)"]:,.0f}</strong>).</div>'
                 ),
                 unsafe_allow_html=True,
             )
@@ -1273,14 +1403,96 @@ with op_table_tab:
             st.markdown(
                 (
                     '<div class="insight-note"><strong>Đánh đổi Đòn bẩy vs. Quy mô:</strong> '
-                    f'Giảm <strong>{ltv_drop_pp:.1f} điểm % LTV</strong> (từ {hi_ltv["LTV"]:.0%} xuống {max_cap["LTV"]:.0%}) '
-                    f'giúp mở rộng hạn mức vay thêm <strong>+${cap_gain_usd:,.0f} ({cap_gain_pct:+.1f}%)</strong> '
-                    f'và thay đổi CVaR99/Dư nợ <strong>{cvar_delta_pp:+.2f} điểm %</strong>.</div>'
+                    f'Giảm <strong>{ltv_drop_pp:.1f} đ% LTV</strong> ({hi_ltv["LTV"]:.0%} → {max_cap["LTV"]:.0%}) '
+                    f'mở rộng trần vay thêm <strong>+${cap_gain_usd:,.0f} ({cap_gain_pct:+.1f}%)</strong> '
+                    f'(CVaR99/Dư nợ {cvar_delta_pp:+.2f} đ%).</div>'
                 ),
                 unsafe_allow_html=True,
             )
 
-    st.markdown('<div style="height:.85rem"></div>', unsafe_allow_html=True)
+        with st.expander("📊 Xem biểu đồ so sánh chuẩn hóa 2 điểm vận hành", expanded=False):
+            op_metrics = [
+                ("LTV (%)", "LTV", lambda v: f"{v:.0%}"),
+                ("Max Debt Ceiling* ($)", "Debt Ceiling (USD)", lambda v: f"${v:,.0f}"),
+                ("Peak Slippage (%)", "Peak Liquidation Slippage", lambda v: f"{v:.2%}"),
+                ("P(Bad Debt) (%)", "P(Bad Debt)", lambda v: f"{v:.2%}"),
+                ("CVaR99 / Dư nợ (%)", "CVaR99/InitialDebt", lambda v: f"{v:.2%}"),
+            ]
+            y_labels = [m[0] for m in op_metrics]
+            hi_norm_vals, cap_norm_vals = [], []
+            hi_raw_texts, cap_raw_texts = [], []
+            for _, col_key, fmt_fn in op_metrics:
+                v_hi = float(hi_ltv[col_key])
+                v_cap = float(max_cap[col_key])
+                denom = max(abs(v_hi), abs(v_cap))
+                if denom <= 1e-12:
+                    hi_norm_vals.append(0.0)
+                    cap_norm_vals.append(0.0)
+                else:
+                    hi_norm_vals.append((v_hi / denom) * 100.0)
+                    cap_norm_vals.append((v_cap / denom) * 100.0)
+                hi_raw_texts.append(fmt_fn(v_hi))
+                cap_raw_texts.append(fmt_fn(v_cap))
+
+            fig_op_cmp = go.Figure()
+            fig_op_cmp.add_trace(
+                go.Bar(
+                    y=y_labels,
+                    x=hi_norm_vals,
+                    orientation="h",
+                    name="🎯 LTV Tối đa khả thi",
+                    marker=dict(color="#62e6bd", opacity=0.9),
+                    text=hi_raw_texts,
+                    textposition="outside",
+                    cliponaxis=False,
+                    textfont=dict(size=11, color="#e8eef8"),
+                    customdata=hi_raw_texts,
+                    hovertemplate=(
+                        "<b>%{y}</b><br>"
+                        "🎯 LTV Tối đa khả thi: <b>%{customdata}</b><br>"
+                        "Tỷ lệ so với đỉnh cặp: %{x:.1f}%<extra></extra>"
+                    ),
+                )
+            )
+            fig_op_cmp.add_trace(
+                go.Bar(
+                    y=y_labels,
+                    x=cap_norm_vals,
+                    orientation="h",
+                    name="🏦 Max Debt Ceiling* lớn nhất",
+                    marker=dict(color="#38bdf8", opacity=0.9),
+                    text=cap_raw_texts,
+                    textposition="outside",
+                    cliponaxis=False,
+                    textfont=dict(size=11, color="#e8eef8"),
+                    customdata=cap_raw_texts,
+                    hovertemplate=(
+                        "<b>%{y}</b><br>"
+                        "🏦 Max Debt Ceiling* lớn nhất: <b>%{customdata}</b><br>"
+                        "Tỷ lệ so với đỉnh cặp: %{x:.1f}%<extra></extra>"
+                    ),
+                )
+            )
+            fig_op_cmp.update_layout(**_plotly_dark_layout(height=340, margin_t=42))
+            fig_op_cmp.update_layout(
+                barmode="group",
+                bargap=0.26,
+                bargroupgap=0.10,
+                xaxis=dict(
+                    title="Tỷ lệ so với mức cao nhất trong cặp (%)",
+                    range=[0, 124],
+                    ticksuffix="%",
+                    gridcolor="rgba(35, 49, 73, 0.55)",
+                    zerolinecolor="#233149",
+                ),
+                yaxis=dict(
+                    autorange="reversed",
+                    showgrid=False,
+                ),
+            )
+            st.plotly_chart(fig_op_cmp, use_container_width=True, key="chart_tab2_op_cmp")
+
+    st.markdown('<div style="height:.75rem"></div>', unsafe_allow_html=True)
 
     # 3. Frontier / All-Candidates Table Switch + CSV Export
     tb_c1, tb_c2 = st.columns([2.6, 1.0])
@@ -1311,12 +1523,10 @@ with op_table_tab:
             "LT*",
             "LB*",
             "Debt Ceiling (USD)",
-            "Optimal Scale",
             "Peak Liquidation Slippage",
             "P(Bad Debt)",
             "CVaR99/InitialDebt",
             "Feasible",
-            "Binding Constraints",
         ]
         active_df = frontier_df
     else:
@@ -1325,12 +1535,10 @@ with op_table_tab:
             "LT",
             "LB",
             "Debt Ceiling (USD)",
-            "Optimal Scale",
             "Peak Liquidation Slippage",
             "P(Bad Debt)",
             "CVaR99/InitialDebt",
             "Feasible",
-            "Binding Constraints",
         ]
         active_df = candidates_df
 
@@ -1363,8 +1571,7 @@ with op_table_tab:
 with sensitivity_tab:
     st.subheader("Phân tích độ nhạy các ngưỡng rủi ro")
     st.caption(
-        f"Phân tích ceteris paribus cố định quy mô cơ sở min_scale = {opt_state['min_scale']:,.1f}x trên toàn bộ dải LTV "
-        f"({opt_cfg_used.n_sims:,} paths · APR {opt_cfg_used.borrow_apr:.0%}) và tự động tái chọn cặp (LT*, LB*) tốt nhất trên toàn bộ lưới tại từng ngưỡng mới (0 mô phỏng bổ sung)."
+        f"Quét khẩu vị rủi ro tại min_scale = {opt_state['min_scale']:,.1f}x và tự động tái chọn (LT*, LB*) tối ưu trên toàn lưới (0 mô phỏng thêm)."
     )
 
     joint_sens = sens_dict.get("distress_joint", [])
@@ -1373,8 +1580,6 @@ with sensitivity_tab:
     bd_sens = sens_dict.get("bad_debt", [])
     cvar_sens = sens_dict.get("cvar_ratio", [])
 
-    # Policy question & 3 summary KPIs
-    st.markdown("### Câu hỏi chính sách: Khi nới lỏng hoặc siết chặt khẩu vị rủi ro, Optimal LTV dịch chuyển bao nhiêu?")
     curr_opt = optimal_ltv_min_scale
     summary_series = joint_sens or liq_sens
     joint_feasible = [item["optimal_ltv"] for item in summary_series if item["optimal_ltv"] is not None]
@@ -1441,24 +1646,16 @@ with sensitivity_tab:
                     if (it.get("optimal_lt") is not None and it.get("optimal_lb") is not None)
                     else "—"
                 )
-                blocked_ltv_str = f"{it['next_ltv']:.0%}" if it["next_ltv"] is not None else "Đạt biên trên lưới"
-                reason_str = it["next_ltv_violations"] or "Chạm max_ltv của lưới"
+                reason_str = it["next_ltv_violations"] or "Đạt biên max_ltv"
             else:
-                opt_str = "Không có LTV khả thi"
+                opt_str = "Không khả thi"
                 lt_lb_str = "—"
-                blocked_ltv_str = (
-                    f"Ngay từ {it['lowest_tested_ltv']:.0%}"
-                    if it.get("lowest_tested_ltv") is not None
-                    else "Toàn lưới"
-                )
-                reason_str = it.get("lowest_tested_ltv_violations") or "Vi phạm giới hạn ở mọi LTV"
+                reason_str = it.get("lowest_tested_ltv_violations") or "Vi phạm ở mọi LTV"
 
             records.append({
                 f"Ngưỡng {limit_name}": f"{it['limit']:.1%}",
                 "Optimal LTV": opt_str,
                 "LT* / LB*": lt_lb_str,
-                "Trạng thái": it["status"],
-                "LTV bị chặn": blocked_ltv_str,
                 "Lý do chặn": reason_str,
             })
         return pd.DataFrame(records)
@@ -1469,6 +1666,7 @@ with sensitivity_tab:
         line_color: str,
         trace_name: str,
         current_limit: float | None = None,
+        chart_height: int = 260,
     ):
         pts = [
             (float(it["limit"]) * 100.0, float(it["optimal_ltv"]) * 100.0)
@@ -1521,7 +1719,7 @@ with sensitivity_tab:
         if max(ys) - min(ys) < 2.0:
             y_layout["range"] = [max(0.0, min(ys) - 4.0), min(100.0, max(ys) + 4.0)]
 
-        fig_s.update_layout(**_plotly_dark_layout(height=280, margin_t=28))
+        fig_s.update_layout(**_plotly_dark_layout(height=chart_height, margin_t=28))
         fig_s.update_layout(
             showlegend=False,
             xaxis=dict(
@@ -1533,85 +1731,54 @@ with sensitivity_tab:
         )
         st.plotly_chart(fig_s, use_container_width=True, key=f"chart_tab4_sens_{trace_name}")
 
-    st.markdown("#### 0. Độ nhạy đồng bộ Tần suất Thanh lý: P(HF Breach) = P(Liquidation)")
-    st.caption(
-        "Thay đổi đồng thời cả `max_hf_breach_probability` và `max_liquidation_probability` để phá vỡ khóa chéo khi Gas thấp "
-        "(giữ nguyên P(Bad Debt) <= 1% và CVaR99/Debt <= 2%), giúp quan sát đường đánh đổi thực sự giữa đòn bẩy LTV và tần suất thanh lý."
-    )
+    st.markdown("#### Độ nhạy đồng bộ Tần suất Thanh lý · P(HF Breach) = P(Liquidation)")
+    st.caption("Thay đổi đồng thời cả hai ngưỡng (giữ nguyên P(Bad Debt) ≤ 1% và CVaR99/Debt ≤ 2%) để thấy đường đánh đổi LTV.")
     if joint_sens:
-        st.dataframe(_render_sens_table(joint_sens, "P(HF)=P(Liq)"), use_container_width=True, hide_index=True)
-        _render_sens_plotly(
-            joint_sens,
-            "Giới hạn đồng bộ P(HF) = P(Liq) (%)",
-            "#a78bfa",
-            "Độ nhạy đồng bộ P(HF)=P(Liq)",
-            current_limit=opt_cfg_used.max_liquidation_probability,
+        j_col_chart, j_col_tbl = st.columns([1.2, 1.0], gap="medium")
+        with j_col_chart:
+            _render_sens_plotly(
+                joint_sens,
+                "Giới hạn đồng bộ P(HF) = P(Liq) (%)",
+                "#a78bfa",
+                "Độ nhạy đồng bộ P(HF)=P(Liq)",
+                current_limit=opt_cfg_used.max_liquidation_probability,
+                chart_height=310,
+            )
+        with j_col_tbl:
+            st.dataframe(_render_sens_table(joint_sens, "P(HF)=P(Liq)"), use_container_width=True, hide_index=True)
+
+    with st.expander("🔍 Chi tiết 4 chiều ceteris paribus độc lập (P(Liq), P(HF), P(Bad Debt), CVaR99)", expanded=False):
+        ind_panels = [
+            ("1. Theo P(Liquidation)", liq_sens, "P(Liquidation)", "Giới hạn P(Liq) (%)", "#f59e0b", "Độ nhạy P(Liq)", opt_cfg_used.max_liquidation_probability),
+            ("2. Theo P(HF Breach)", hf_sens, "P(HF Breach)", "Giới hạn P(HF) (%)", "#38bdf8", "Độ nhạy P(HF)", opt_cfg_used.max_hf_breach_probability),
+            ("3. Theo P(Bad Debt)", bd_sens, "P(Bad Debt)", "Giới hạn P(Bad Debt) (%)", "#f43f5e", "Độ nhạy P(BD)", opt_cfg_used.max_bad_debt_probability),
+            ("4. Theo CVaR99 / Dư nợ", cvar_sens, "CVaR99 Ratio", "Giới hạn CVaR99/Debt (%)", "#62e6bd", "Độ nhạy CVaR99", opt_cfg_used.max_cvar_ratio),
+        ]
+        for row_start in range(0, len(ind_panels), 2):
+            row_cols = st.columns(2, gap="medium")
+            for col_box, (p_title, p_items, lim_name, x_lbl, color_hex, t_name, cur_lim) in zip(
+                row_cols, ind_panels[row_start : row_start + 2]
+            ):
+                with col_box:
+                    st.markdown(f"**{p_title}**")
+                    if p_items:
+                        _render_sens_plotly(
+                            p_items,
+                            x_lbl,
+                            color_hex,
+                            t_name,
+                            current_limit=cur_lim,
+                            chart_height=240,
+                        )
+                        st.dataframe(_render_sens_table(p_items, lim_name), use_container_width=True, hide_index=True)
+
+        st.markdown(
+            '<div class="insight-note" style="margin-top:.55rem">'
+            '<strong>Lưu ý tại min_scale:</strong> Ở quy mô nhỏ (trượt giá thấp), <code>P(Bad Debt)</code> và <code>CVaR99/Debt</code> '
+            'hiếm khi chạm ngưỡng trước <code>P(HF Breach) &lt;= 10%</code>; ở quy mô vận hành lớn (Tab 1), hai giới hạn này quyết định trực tiếp <strong>Max Debt Ceiling*</strong>.'
+            "</div>",
+            unsafe_allow_html=True,
         )
-
-    st.markdown('<div style="height:1rem"></div>', unsafe_allow_html=True)
-
-    st.markdown("#### 1. Độ nhạy theo P(Liquidation)")
-    st.caption("Chỉ thay đổi `max_liquidation_probability`; giữ nguyên P(HF), P(Bad Debt) và CVaR99/Debt.")
-    if liq_sens:
-        st.dataframe(_render_sens_table(liq_sens, "P(Liquidation)"), use_container_width=True, hide_index=True)
-        _render_sens_plotly(
-            liq_sens,
-            "Giới hạn P(Liq) (%)",
-            "#f59e0b",
-            "Độ nhạy P(Liq)",
-            current_limit=opt_cfg_used.max_liquidation_probability,
-        )
-
-    st.markdown('<div style="height:1rem"></div>', unsafe_allow_html=True)
-
-    st.markdown("#### 2. Độ nhạy theo P(HF Breach)")
-    st.caption("Chỉ thay đổi `max_hf_breach_probability`; giữ nguyên P(Liq), P(Bad Debt) và CVaR99/Debt.")
-    if hf_sens:
-        st.dataframe(_render_sens_table(hf_sens, "P(HF Breach)"), use_container_width=True, hide_index=True)
-        _render_sens_plotly(
-            hf_sens,
-            "Giới hạn P(HF) (%)",
-            "#38bdf8",
-            "Độ nhạy P(HF)",
-            current_limit=opt_cfg_used.max_hf_breach_probability,
-        )
-
-    st.markdown('<div style="height:1rem"></div>', unsafe_allow_html=True)
-
-    st.markdown("#### 3. Độ nhạy theo P(Bad Debt)")
-    st.caption("Chỉ thay đổi `max_bad_debt_probability`; giữ nguyên P(Liq), P(HF) và CVaR99/Debt.")
-    if bd_sens:
-        st.dataframe(_render_sens_table(bd_sens, "P(Bad Debt)"), use_container_width=True, hide_index=True)
-        _render_sens_plotly(
-            bd_sens,
-            "Giới hạn P(Bad Debt) (%)",
-            "#f43f5e",
-            "Độ nhạy P(BD)",
-            current_limit=opt_cfg_used.max_bad_debt_probability,
-        )
-
-    st.markdown('<div style="height:1rem"></div>', unsafe_allow_html=True)
-
-    st.markdown("#### 4. Độ nhạy theo CVaR99 / Initial Debt")
-    st.caption("Chỉ thay đổi `max_cvar_ratio`; giữ nguyên P(Liq), P(HF) và P(Bad Debt).")
-    if cvar_sens:
-        st.dataframe(_render_sens_table(cvar_sens, "CVaR99 Ratio"), use_container_width=True, hide_index=True)
-        _render_sens_plotly(
-            cvar_sens,
-            "Giới hạn CVaR99/Debt (%)",
-            "#62e6bd",
-            "Độ nhạy CVaR99",
-            current_limit=opt_cfg_used.max_cvar_ratio,
-        )
-
-    st.markdown(
-        '<div class="insight-note" style="margin-top:.75rem">'
-        '<strong>Lưu ý đọc 2 biểu đồ cuối tại quy mô cơ sở (min_scale):</strong> Ở quy mô nhỏ (trượt giá DEX không đáng kể), '
-        '<code>P(Bad Debt)</code> và <code>CVaR99/Debt</code> hiếm khi chạm ngưỡng trước <code>P(HF Breach) &lt;= 10%</code> nên đường biểu diễn có thể đi ngang. '
-        'Ở quy mô vận hành lớn (Tab 1 · Bản đồ Pha 2D), hai giới hạn này đóng vai trò quyết định <strong>trần quy mô vay Max Debt Ceiling* ($)</strong>.'
-        "</div>",
-        unsafe_allow_html=True,
-    )
 
 # ==============================================================================
 # TAB 4: Unified Results — 2-Mode Scale Switch, KPIs, Plotly & Bootstrap CI95
@@ -1656,7 +1823,7 @@ with table_tab:
             f"Optimal LTV ({'Optimal Scale' if use_optimal_scale_view else 'min_scale'})",
             f"{active_optimal_ltv:.0%}" if active_optimal_ltv is not None else "Không có",
             delta=(
-                f"LT* {optimal_row['LT*']:.0%} · LB* {optimal_row['LB*']:.0%} · Scale {optimal_row['Collateral Scale']:,.1f}x"
+                f"LT* {optimal_row['LT*']:.0%} · LB* {optimal_row['LB*']:.0%}"
                 if optimal_row is not None
                 else None
             ),
@@ -1666,7 +1833,7 @@ with table_tab:
             "P(Bad Debt) tại tối ưu",
             f"{optimal_row['P(Bad Debt)']:.2%}" if optimal_row is not None else "—",
             help=(
-                f"Xác suất phát sinh nợ xấu ({active_scale_desc}). Khoảng tin cậy Wilson 95%: "
+                f"Xác suất phát sinh nợ xấu ({active_scale_desc}). Wilson 95% CI: "
                 f"{optimal_row['P(Bad Debt) CI95 Low']:.2%}–{optimal_row['P(Bad Debt) CI95 High']:.2%}."
             ) if optimal_row is not None else "Xác suất phát sinh nợ xấu tại mức LTV tối ưu.",
         )
@@ -1674,16 +1841,10 @@ with table_tab:
         st.metric(
             f"CVaR99 / Dư nợ ({'Optimal Scale' if use_optimal_scale_view else 'min_scale'})",
             f"{optimal_row['CVaR99/InitialDebt']:.2%}" if optimal_row is not None else "—",
-            delta=(
-                f"Bootstrap CI95: [{optimal_row['CVaR99/InitialDebt CI95 Low']:.2%}, "
-                f"{optimal_row['CVaR99/InitialDebt CI95 High']:.2%}]"
-                if optimal_row is not None
-                else None
-            ),
             help=(
-                "Chẩn đoán khoảng tin cậy Bootstrap 95% (500 lần tái lấy mẫu) cho CVaR99 / Initial Debt; "
-                "quy tắc sàng lọc sử dụng point estimate."
-            ),
+                f"Bootstrap 95% CI (500 lần tái lấy mẫu): "
+                f"[{optimal_row['CVaR99/InitialDebt CI95 Low']:.2%}, {optimal_row['CVaR99/InitialDebt CI95 High']:.2%}]."
+            ) if optimal_row is not None else "Tỷ lệ tổn thất đuôi 1% xấu nhất trên dư nợ ban đầu.",
         )
     with metric_cols[3]:
         st.metric("LTV đạt ngưỡng", f"{active_feasible_count} / {len(view_df)}")
@@ -1694,22 +1855,19 @@ with table_tab:
         next_rows = ordered_view[ordered_view["LTV"] > active_optimal_ltv + 1e-9]
         if not next_rows.empty:
             nxt = next_rows.iloc[0]
-            block_txt = f"Ràng buộc chặn mức LTV kế tiếp ({nxt['LTV']:.0%}): <strong>{nxt['Violated Constraints']}</strong>."
+            block_txt = f"Chặn ở LTV {nxt['LTV']:.0%}: <strong>{nxt['Violated Constraints']}</strong>."
         else:
-            block_txt = "Tối ưu nằm đúng biên trên của lưới LTV (bị chặn bởi <code>max_ltv</code>)."
+            block_txt = "Đạt biên trên <code>max_ltv</code>."
         decision_html = (
-            f"<strong>Quyết định Hợp nhất ({opt_cfg_used.borrow_apr:.0%} APR · {active_scale_desc} · Scale {optimal_row['Collateral Scale']:,.1f}x):</strong> "
-            f"Optimal LTV đạt <strong>{active_optimal_ltv:.0%}</strong> "
-            f"(LT* {optimal_row['LT*']:.0%} · LB* {optimal_row['LB*']:.0%} · Max Debt Ceiling* ${optimal_row['Max Debt Ceiling* ($)']:,.0f} · "
-            f"P(HF Breach) {optimal_row['P(HF Breach)']:.2%} · CVaR99/Dư nợ {optimal_row['CVaR99/InitialDebt']:.2%} "
-            f"[CI95 {optimal_row['CVaR99/InitialDebt CI95 Low']:.2%}–{optimal_row['CVaR99/InitialDebt CI95 High']:.2%}] · "
-            f"Expected Loss ${optimal_row['Expected Loss']:,.2f}). {block_txt}"
+            f"<strong>Tóm tắt tối ưu ({opt_cfg_used.borrow_apr:.0%} APR):</strong> "
+            f"LTV* <strong>{active_optimal_ltv:.0%}</strong> "
+            f"(LT* {optimal_row['LT*']:.0%} · LB* {optimal_row['LB*']:.0%} · Max Debt Ceiling* ${optimal_row['Max Debt Ceiling* ($)']:,.0f}). {block_txt}"
         )
     elif not ordered_view.empty:
         lowest = ordered_view.iloc[0]
         decision_html = (
-            f"<strong>Không có LTV khả thi tại {opt_cfg_used.borrow_apr:.0%} APR ({active_scale_desc}):</strong> "
-            f"Ngay tại mức thấp nhất ({lowest['LTV']:.0%}) đã vi phạm <strong>{lowest['Violated Constraints']}</strong>."
+            f"<strong>Không có LTV khả thi ({active_scale_desc}):</strong> "
+            f"Mức thấp nhất ({lowest['LTV']:.0%}) vi phạm <strong>{lowest['Violated Constraints']}</strong>."
         )
     else:
         decision_html = "<strong>Không có dữ liệu kết quả</strong> cho cấu hình hiện tại."
@@ -1717,201 +1875,416 @@ with table_tab:
     if current_decision.get("infeasible_ltv_below_optimal"):
         lows = ", ".join(f"{x:.0%}" for x in current_decision["infeasible_ltv_below_optimal"])
         decision_html += (
-            f" <span style=\"color:#f59e0b\"><strong>Cảnh báo không đơn điệu:</strong> "
-            f"Có mức LTV không khả thi nằm dưới tối ưu ({lows}).</span>"
+            f" <span style=\"color:#f59e0b\"><strong>Cảnh báo:</strong> "
+            f"Có mức LTV không khả thi dưới tối ưu ({lows}).</span>"
         )
     st.markdown(f'<div class="insight-note">{decision_html}</div>', unsafe_allow_html=True)
 
-    st.markdown('<div style="height:.85rem"></div>', unsafe_allow_html=True)
+    st.markdown('<div style="height:.75rem"></div>', unsafe_allow_html=True)
 
-    # 2. Full-Width Vertically Stacked Dark-Theme Plotly Visual Summary
+    # 2. Side-by-Side Dark-Theme Plotly Visual Summary
     if not ordered_view.empty:
         ltv_pct_x = ordered_view["LTV"] * 100.0
+        p_c1, p_c2 = st.columns(2, gap="medium")
 
-        st.markdown('<p class="panel-head">Xác suất Rủi ro theo LTV (%)</p>', unsafe_allow_html=True)
-        st.markdown(
-            '<p class="panel-sub">Biến thiên P(HF Breach), P(Liquidation) và P(Bad Debt) tại cặp (LT*, LB*) tối ưu của từng mức LTV so với các đường ngưỡng quản trị.</p>',
-            unsafe_allow_html=True,
-        )
-        fig_base_prob = go.Figure()
-        fig_base_prob.add_trace(
-            go.Scatter(
-                x=ltv_pct_x,
-                y=ordered_view["P(HF Breach)"] * 100.0,
-                mode="lines+markers",
-                name="P(HF Breach)",
-                line=dict(color="#38bdf8", width=2.2),
-                marker=dict(color="#38bdf8", size=7),
-                hovertemplate="LTV %{x:.0f}%<br>P(HF Breach): %{y:.2f}%<extra></extra>",
+        with p_c1:
+            st.markdown('<p class="panel-head">Xác suất Rủi ro theo LTV (%)</p>', unsafe_allow_html=True)
+            fig_base_prob = go.Figure()
+            fig_base_prob.add_trace(
+                go.Scatter(
+                    x=ltv_pct_x,
+                    y=ordered_view["P(HF Breach)"] * 100.0,
+                    mode="lines+markers",
+                    name="P(HF Breach)",
+                    line=dict(color="#38bdf8", width=2.2),
+                    marker=dict(color="#38bdf8", size=6),
+                    hovertemplate="LTV %{x:.0f}%<br>P(HF Breach): %{y:.2f}%<extra></extra>",
+                )
             )
-        )
-        fig_base_prob.add_trace(
-            go.Scatter(
-                x=ltv_pct_x,
-                y=ordered_view["P(Liquidation)"] * 100.0,
-                mode="lines+markers",
-                name="P(Liquidation)",
-                line=dict(color="#f59e0b", width=2.2),
-                marker=dict(color="#f59e0b", size=7),
-                hovertemplate="LTV %{x:.0f}%<br>P(Liquidation): %{y:.2f}%<extra></extra>",
+            fig_base_prob.add_trace(
+                go.Scatter(
+                    x=ltv_pct_x,
+                    y=ordered_view["P(Liquidation)"] * 100.0,
+                    mode="lines+markers",
+                    name="P(Liquidation)",
+                    line=dict(color="#f59e0b", width=2.2),
+                    marker=dict(color="#f59e0b", size=6),
+                    hovertemplate="LTV %{x:.0f}%<br>P(Liquidation): %{y:.2f}%<extra></extra>",
+                )
             )
-        )
-        fig_base_prob.add_trace(
-            go.Scatter(
-                x=ltv_pct_x,
-                y=ordered_view["P(Bad Debt)"] * 100.0,
-                mode="lines+markers",
-                name="P(Bad Debt)",
-                line=dict(color="#f43f5e", width=2.2),
-                marker=dict(color="#f43f5e", size=7),
-                hovertemplate="LTV %{x:.0f}%<br>P(Bad Debt): %{y:.2f}%<extra></extra>",
+            fig_base_prob.add_trace(
+                go.Scatter(
+                    x=ltv_pct_x,
+                    y=ordered_view["P(Bad Debt)"] * 100.0,
+                    mode="lines+markers",
+                    name="P(Bad Debt)",
+                    line=dict(color="#f43f5e", width=2.2),
+                    marker=dict(color="#f43f5e", size=6),
+                    hovertemplate="LTV %{x:.0f}%<br>P(Bad Debt): %{y:.2f}%<extra></extra>",
+                )
             )
-        )
-        fig_base_prob.add_hline(
-            y=opt_cfg_used.max_liquidation_probability * 100.0,
-            line_dash="dash",
-            line_color="#f59e0b",
-            line_width=1.4,
-            annotation_text=f"Ngưỡng P(Liq) {opt_cfg_used.max_liquidation_probability:.1%}",
-            annotation_position="top left",
-            annotation_font=dict(size=10, color="#f59e0b"),
-        )
-        fig_base_prob.add_hline(
-            y=opt_cfg_used.max_bad_debt_probability * 100.0,
-            line_dash="dash",
-            line_color="#f43f5e",
-            line_width=1.4,
-            annotation_text=f"Ngưỡng P(Bad Debt) {opt_cfg_used.max_bad_debt_probability:.1%}",
-            annotation_position="top right",
-            annotation_font=dict(size=10, color="#f43f5e"),
-        )
-        if (
-            opt_cfg_used.max_hf_breach_probability is not None
-            and not np.isclose(opt_cfg_used.max_hf_breach_probability, opt_cfg_used.max_liquidation_probability)
-        ):
             fig_base_prob.add_hline(
-                y=opt_cfg_used.max_hf_breach_probability * 100.0,
-                line_dash="dot",
-                line_color="#38bdf8",
-                line_width=1.4,
-                annotation_text=f"Ngưỡng P(HF) {opt_cfg_used.max_hf_breach_probability:.1%}",
-                annotation_position="bottom left",
-                annotation_font=dict(size=10, color="#38bdf8"),
-            )
-        if active_optimal_ltv is not None:
-            fig_base_prob.add_vline(
-                x=active_optimal_ltv * 100.0,
+                y=opt_cfg_used.max_liquidation_probability * 100.0,
                 line_dash="dash",
-                line_color="#62e6bd",
-                line_width=1.8,
-                annotation_text=f"Optimal LTV {active_optimal_ltv:.0%}",
-                annotation_position="top",
-                annotation_font=dict(size=11, color="#62e6bd"),
+                line_color="#f59e0b",
+                line_width=1.4,
+                annotation_text=f"Ngưỡng P(Liq) {opt_cfg_used.max_liquidation_probability:.1%}",
+                annotation_position="top left",
+                annotation_font=dict(size=10, color="#f59e0b"),
             )
-        fig_base_prob.update_layout(**_plotly_dark_layout(height=400, margin_t=48))
-        fig_base_prob.update_layout(
-            xaxis=dict(
-                title="LTV (%)",
-                ticksuffix="%",
-                gridcolor="rgba(35, 49, 73, 0.55)",
-            ),
-            yaxis=dict(
-                title="Xác suất (%)",
-                ticksuffix="%",
-                rangemode="tozero",
-                gridcolor="rgba(35, 49, 73, 0.55)",
-                zerolinecolor="#233149",
-            ),
-        )
-        st.plotly_chart(fig_base_prob, use_container_width=True, key="chart_tab5_prob")
+            fig_base_prob.add_hline(
+                y=opt_cfg_used.max_bad_debt_probability * 100.0,
+                line_dash="dash",
+                line_color="#f43f5e",
+                line_width=1.4,
+                annotation_text=f"Ngưỡng P(BD) {opt_cfg_used.max_bad_debt_probability:.1%}",
+                annotation_position="top right",
+                annotation_font=dict(size=10, color="#f43f5e"),
+            )
+            if (
+                opt_cfg_used.max_hf_breach_probability is not None
+                and not np.isclose(opt_cfg_used.max_hf_breach_probability, opt_cfg_used.max_liquidation_probability)
+            ):
+                fig_base_prob.add_hline(
+                    y=opt_cfg_used.max_hf_breach_probability * 100.0,
+                    line_dash="dot",
+                    line_color="#38bdf8",
+                    line_width=1.4,
+                    annotation_text=f"Ngưỡng P(HF) {opt_cfg_used.max_hf_breach_probability:.1%}",
+                    annotation_position="bottom left",
+                    annotation_font=dict(size=10, color="#38bdf8"),
+                )
+            if active_optimal_ltv is not None:
+                fig_base_prob.add_vline(
+                    x=active_optimal_ltv * 100.0,
+                    line_dash="dash",
+                    line_color="#62e6bd",
+                    line_width=1.8,
+                    annotation_text=f"LTV* {active_optimal_ltv:.0%}",
+                    annotation_position="top",
+                    annotation_font=dict(size=10, color="#62e6bd"),
+                )
+            fig_base_prob.update_layout(**_plotly_dark_layout(height=350, margin_t=44))
+            fig_base_prob.update_layout(
+                xaxis=dict(
+                    title="LTV (%)",
+                    ticksuffix="%",
+                    gridcolor="rgba(35, 49, 73, 0.55)",
+                ),
+                yaxis=dict(
+                    title="Xác suất (%)",
+                    ticksuffix="%",
+                    rangemode="tozero",
+                    gridcolor="rgba(35, 49, 73, 0.55)",
+                    zerolinecolor="#233149",
+                ),
+            )
+            st.plotly_chart(fig_base_prob, use_container_width=True, key="chart_tab5_prob")
 
-        st.markdown('<div style="height:1rem"></div>', unsafe_allow_html=True)
+        with p_c2:
+            st.markdown('<p class="panel-head">Rủi ro Đuôi CVaR99 / Dư nợ (%) &amp; Expected Loss ($)</p>', unsafe_allow_html=True)
+            fig_base_tail = go.Figure()
+            fig_base_tail.add_trace(
+                go.Bar(
+                    x=ltv_pct_x,
+                    y=ordered_view["Expected Loss"],
+                    name="Expected Loss ($)",
+                    marker=dict(
+                        color="rgba(245, 158, 11, 0.42)",
+                        line=dict(color="#f59e0b", width=1.2),
+                    ),
+                    yaxis="y2",
+                    hovertemplate="LTV %{x:.0f}%<br>Expected Loss: $%{y:,.2f}<extra></extra>",
+                )
+            )
+            fig_base_tail.add_trace(
+                go.Scatter(
+                    x=ltv_pct_x,
+                    y=ordered_view["CVaR99/InitialDebt"] * 100.0,
+                    mode="lines+markers",
+                    fill="tozeroy",
+                    name="CVaR99 / Dư nợ (%)",
+                    line=dict(color="#62e6bd", width=2.4),
+                    marker=dict(color="#62e6bd", size=6),
+                    fillcolor="rgba(98, 230, 189, 0.14)",
+                    yaxis="y",
+                    hovertemplate="LTV %{x:.0f}%<br>CVaR99 / Dư nợ: %{y:.2f}%<extra></extra>",
+                )
+            )
+            fig_base_tail.add_hline(
+                y=opt_cfg_used.max_cvar_ratio * 100.0,
+                line_dash="dash",
+                line_color="#f43f5e",
+                line_width=1.5,
+                annotation_text=f"Ngưỡng CVaR99 {opt_cfg_used.max_cvar_ratio:.1%}",
+                annotation_position="top left",
+                annotation_font=dict(size=10, color="#f43f5e"),
+            )
+            if active_optimal_ltv is not None:
+                fig_base_tail.add_vline(
+                    x=active_optimal_ltv * 100.0,
+                    line_dash="dash",
+                    line_color="#62e6bd",
+                    line_width=1.8,
+                    annotation_text=f"LTV* {active_optimal_ltv:.0%}",
+                    annotation_position="top",
+                    annotation_font=dict(size=10, color="#62e6bd"),
+                )
+            fig_base_tail.update_layout(**_plotly_dark_layout(height=350, margin_t=44))
+            fig_base_tail.update_layout(
+                xaxis=dict(
+                    title="LTV (%)",
+                    ticksuffix="%",
+                    gridcolor="rgba(35, 49, 73, 0.55)",
+                ),
+                yaxis=dict(
+                    title="CVaR99 / Dư nợ (%)",
+                    ticksuffix="%",
+                    rangemode="tozero",
+                    gridcolor="rgba(35, 49, 73, 0.55)",
+                    zerolinecolor="#233149",
+                ),
+                yaxis2=dict(
+                    title="Expected Loss ($)",
+                    overlaying="y",
+                    side="right",
+                    tickprefix="$",
+                    showgrid=False,
+                    rangemode="tozero",
+                ),
+            )
+            st.plotly_chart(fig_base_tail, use_container_width=True, key="chart_tab5_tail")
+
+    if haircut_pct_used > 0.0:
         st.divider()
-
-        st.markdown('<p class="panel-head">Rủi ro Đuôi CVaR99 / Dư nợ (%) &amp; Expected Loss ($)</p>', unsafe_allow_html=True)
         st.markdown(
-            '<p class="panel-sub">Kết hợp tổn thất đuôi 1% xấu nhất trên dư nợ (trục trái) và tổn thất kỳ vọng USD (trục phải).</p>',
+            '<p class="panel-head">Giải phẫu Rút thanh khoản LP · Normal vs. Liquidity Crunch</p>',
             unsafe_allow_html=True,
         )
-        fig_base_tail = go.Figure()
-        fig_base_tail.add_trace(
-            go.Bar(
-                x=ltv_pct_x,
-                y=ordered_view["Expected Loss"],
-                name="Expected Loss ($)",
-                marker=dict(
-                    color="rgba(245, 158, 11, 0.42)",
-                    line=dict(color="#f59e0b", width=1.2),
-                ),
-                yaxis="y2",
-                hovertemplate="LTV %{x:.0f}%<br>Expected Loss: $%{y:,.2f}<extra></extra>",
-            )
-        )
-        fig_base_tail.add_trace(
-            go.Scatter(
-                x=ltv_pct_x,
-                y=ordered_view["CVaR99/InitialDebt"] * 100.0,
-                mode="lines+markers",
-                fill="tozeroy",
-                name="CVaR99 / Dư nợ (%)",
-                line=dict(color="#62e6bd", width=2.4),
-                marker=dict(color="#62e6bd", size=7),
-                fillcolor="rgba(98, 230, 189, 0.14)",
-                yaxis="y",
-                hovertemplate="LTV %{x:.0f}%<br>CVaR99 / Dư nợ: %{y:.2f}%<extra></extra>",
-            )
-        )
-        fig_base_tail.add_hline(
-            y=opt_cfg_used.max_cvar_ratio * 100.0,
-            line_dash="dash",
-            line_color="#f43f5e",
-            line_width=1.5,
-            annotation_text=f"Ngưỡng CVaR99/Debt {opt_cfg_used.max_cvar_ratio:.1%}",
-            annotation_position="top left",
-            annotation_font=dict(size=10, color="#f43f5e"),
-        )
-        if active_optimal_ltv is not None:
-            fig_base_tail.add_vline(
-                x=active_optimal_ltv * 100.0,
-                line_dash="dash",
-                line_color="#62e6bd",
-                line_width=1.8,
-                annotation_text=f"Optimal LTV {active_optimal_ltv:.0%}",
-                annotation_position="top",
-                annotation_font=dict(size=11, color="#62e6bd"),
-            )
-        fig_base_tail.update_layout(**_plotly_dark_layout(height=400, margin_t=48))
-        fig_base_tail.update_layout(
-            xaxis=dict(
-                title="LTV (%)",
-                ticksuffix="%",
-                gridcolor="rgba(35, 49, 73, 0.55)",
-            ),
-            yaxis=dict(
-                title="CVaR99 / Dư nợ (%)",
-                ticksuffix="%",
-                rangemode="tozero",
-                gridcolor="rgba(35, 49, 73, 0.55)",
-                zerolinecolor="#233149",
-            ),
-            yaxis2=dict(
-                title="Expected Loss ($)",
-                overlaying="y",
-                side="right",
-                tickprefix="$",
-                showgrid=False,
-                rangemode="tozero",
-            ),
-        )
-        st.plotly_chart(fig_base_tail, use_container_width=True, key="chart_tab5_tail")
 
-    st.caption(
-        f"Bảng tổng hợp từng mức LTV (bước 1%) kèm cặp (LT*, LB*) tối ưu tại {active_scale_desc} ({opt_cfg_used.n_sims:,} paths). "
-        "Phân rã Closeout Shortfall cuối kỳ: Unhealthy (HF < 1.0 — rủi ro nợ xấu thực sự do lag/gas/slippage) vs. "
-        "Healthy (HF >= 1.0 — nhiễu giả tạo do ép đóng vị thế khi hết kỳ hạn 7 ngày)."
+        crunch_map_key = "optimal_crunch_by_ltv" if use_optimal_scale_view else "min_scale_crunch_by_ltv"
+        crunch_by_ltv = opt_summary.get(crunch_map_key, {})
+        selected_crunch_ltv = None
+        if isinstance(crunch_by_ltv, dict) and crunch_by_ltv:
+            ltv_options = sorted(float(k) for k in crunch_by_ltv.keys())
+            default_idx = 0
+            if active_optimal_ltv is not None:
+                for idx_opt, ltv_opt in enumerate(ltv_options):
+                    if np.isclose(ltv_opt, float(active_optimal_ltv)):
+                        default_idx = idx_opt
+                        break
+            col_sel, _ = st.columns([1.2, 2.8])
+            with col_sel:
+                selected_crunch_ltv = st.selectbox(
+                    "Chọn mức LTV để giải phẫu kịch bản",
+                    options=ltv_options,
+                    index=default_idx,
+                    format_func=lambda x: f"LTV {x:.0%}",
+                    key="tab4_crunch_ltv_select",
+                )
+
+        col_tbl, col_chart = st.columns([1.05, 1.25], gap="medium")
+        with col_tbl:
+            reg = crunch_by_ltv.get(float(selected_crunch_ltv)) if selected_crunch_ltv is not None else None
+            if isinstance(reg, dict):
+                norm_g = reg["normal"]
+                crunch_g = reg["crunch"]
+                all_g = reg["all"]
+
+                def _fmt_reg_pct(g: dict, field: str) -> str:
+                    if int(g.get("count", 0)) == 0:
+                        return "—"
+                    val = float(g.get(field, 0.0))
+                    return "∞" if not np.isfinite(val) else f"{val:.2%}"
+
+                regime_df = pd.DataFrame(
+                    [
+                        {
+                            "Chỉ tiêu": "Số kịch bản (% tổng)",
+                            "Normal": f"{norm_g['count']:,} ({norm_g['share']:.1%})",
+                            "Crunch (Rút LP)": f"{crunch_g['count']:,} ({crunch_g['share']:.1%})",
+                            "Toàn bộ MC": f"{all_g['count']:,} ({all_g['share']:.1%})",
+                        },
+                        {
+                            "Chỉ tiêu": "P(Liquidation)",
+                            "Normal": _fmt_reg_pct(norm_g, "p_liquidation"),
+                            "Crunch (Rút LP)": _fmt_reg_pct(crunch_g, "p_liquidation"),
+                            "Toàn bộ MC": _fmt_reg_pct(all_g, "p_liquidation"),
+                        },
+                        {
+                            "Chỉ tiêu": "P(Bad Debt)",
+                            "Normal": _fmt_reg_pct(norm_g, "p_bad_debt"),
+                            "Crunch (Rút LP)": _fmt_reg_pct(crunch_g, "p_bad_debt"),
+                            "Toàn bộ MC": _fmt_reg_pct(all_g, "p_bad_debt"),
+                        },
+                        {
+                            "Chỉ tiêu": "Đỉnh Trượt giá P99",
+                            "Normal": _fmt_reg_pct(norm_g, "p99_peak_slippage"),
+                            "Crunch (Rút LP)": _fmt_reg_pct(crunch_g, "p99_peak_slippage"),
+                            "Toàn bộ MC": _fmt_reg_pct(all_g, "p99_peak_slippage"),
+                        },
+                        {
+                            "Chỉ tiêu": "CVaR99 / Dư nợ (%)",
+                            "Normal": _fmt_reg_pct(norm_g, "cvar99_ratio"),
+                            "Crunch (Rút LP)": _fmt_reg_pct(crunch_g, "cvar99_ratio"),
+                            "Toàn bộ MC": _fmt_reg_pct(all_g, "cvar99_ratio"),
+                        },
+                        {
+                            "Chỉ tiêu": "Tỷ trọng Tổng Nợ xấu (%)",
+                            "Normal": _fmt_reg_pct(norm_g, "share_of_total_bad_debt"),
+                            "Crunch (Rút LP)": _fmt_reg_pct(crunch_g, "share_of_total_bad_debt"),
+                            "Toàn bộ MC": _fmt_reg_pct(all_g, "share_of_total_bad_debt"),
+                        },
+                    ]
+                )
+                st.dataframe(regime_df, use_container_width=True, hide_index=True)
+
+                if int(crunch_g["count"]) > 0:
+                    st.markdown(
+                        f'<div class="insight-note"><strong>Wrong-Way Risk (LTV {float(selected_crunch_ltv):.0%}):</strong> '
+                        f'Chiếm <strong>{crunch_g["share"]:.1%}</strong> quỹ đạo nhưng nhóm <strong>Crunch</strong> '
+                        f'đóng góp <strong>{crunch_g["share_of_total_bad_debt"]:.1%}</strong> tổng Nợ xấu (Slippage P99: '
+                        f'<strong>{crunch_g["p99_peak_slippage"]:.2%}</strong> vs <strong>{norm_g["p99_peak_slippage"]:.2%}</strong>).</div>',
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.info(
+                        f"Chưa có kịch bản nào chạm ngưỡng ETH giảm >= {haircut_trig_used:.0%} trong tập quỹ đạo hiện tại."
+                    )
+
+        with col_chart:
+            eff_liq_hist = opt_summary.get("effective_liquidity_history", [])
+            price_paths_state = opt_state.get("price_paths")
+            if (
+                isinstance(price_paths_state, np.ndarray)
+                and price_paths_state.ndim == 2
+                and len(eff_liq_hist) == price_paths_state.shape[0]
+            ):
+                hours_x = np.arange(len(eff_liq_hist), dtype=float) * (
+                    24.0 / max(int(opt_cfg_used.steps_per_day), 1)
+                )
+                s0_val = float(price_paths_state[0, 0])
+                eth_p5 = np.quantile(price_paths_state, 0.05, axis=1)
+                eth_p1 = np.quantile(price_paths_state, 0.01, axis=1)
+                trigger_price = s0_val * (1.0 - haircut_trig_used)
+                eff_liq_m = np.asarray(eff_liq_hist, dtype=float) / 1e6
+                base_liq_m = float(opt_cfg_used.dex_liquidity_usd) / 1e6
+                floor_liq_m = base_liq_m * (1.0 - haircut_pct_used)
+
+                fig_liq_time = go.Figure()
+                fig_liq_time.add_trace(
+                    go.Scatter(
+                        x=hours_x,
+                        y=eth_p5,
+                        name="ETH P5",
+                        mode="lines",
+                        line=dict(color="#38bdf8", width=2.0),
+                        yaxis="y",
+                        hovertemplate="Giờ %{x:.0f}<br>ETH P5: $%{y:,.0f}<extra></extra>",
+                    )
+                )
+                fig_liq_time.add_trace(
+                    go.Scatter(
+                        x=hours_x,
+                        y=eth_p1,
+                        name="ETH P1",
+                        mode="lines",
+                        line=dict(color="#f43f5e", width=2.0),
+                        yaxis="y",
+                        hovertemplate="Giờ %{x:.0f}<br>ETH P1: $%{y:,.0f}<extra></extra>",
+                    )
+                )
+                fig_liq_time.add_hline(
+                    y=trigger_price,
+                    line_dash="dash",
+                    line_color="#fbbf24",
+                    line_width=1.4,
+                    annotation_text=f"Trigger (-{haircut_trig_used:.0%}: ${trigger_price:,.0f})",
+                    annotation_position="bottom left",
+                    annotation_font=dict(size=10, color="#fbbf24"),
+                )
+                fig_liq_time.add_trace(
+                    go.Scatter(
+                        x=hours_x,
+                        y=eff_liq_m,
+                        name="Effective DEX Liquidity ($M)",
+                        mode="lines",
+                        fill="tozeroy",
+                        line=dict(color="#62e6bd", width=2.5),
+                        fillcolor="rgba(98, 230, 189, 0.14)",
+                        yaxis="y2",
+                        hovertemplate="Giờ %{x:.0f}<br>Thanh khoản TB: $%{y:,.2f}M<extra></extra>",
+                    )
+                )
+                y2_lo = max(0.0, min(float(eff_liq_m.min()), floor_liq_m) * 0.92)
+                y2_hi = max(base_liq_m * 1.05, 0.1)
+                fig_liq_time.update_layout(**_plotly_dark_layout(height=340, margin_t=44))
+                fig_liq_time.update_layout(
+                    xaxis=dict(
+                        title="Giờ mô phỏng (168h)",
+                        ticksuffix="h",
+                        gridcolor="rgba(35, 49, 73, 0.55)",
+                    ),
+                    yaxis=dict(
+                        title="Giá ETH ($)",
+                        tickprefix="$",
+                        gridcolor="rgba(35, 49, 73, 0.55)",
+                        zerolinecolor="#233149",
+                    ),
+                    yaxis2=dict(
+                        title="Thanh khoản TB ($M)",
+                        overlaying="y",
+                        side="right",
+                        tickprefix="$",
+                        ticksuffix="M",
+                        showgrid=False,
+                        range=[y2_lo, y2_hi],
+                    ),
+                )
+                st.plotly_chart(fig_liq_time, use_container_width=True, key="chart_tab4_liquidity_timeline")
+                final_liq_m = float(eff_liq_m[-1])
+                liq_drop_pct = (final_liq_m - base_liq_m) / max(base_liq_m, 1e-9)
+                st.caption(
+                    f"Thanh khoản ${base_liq_m:,.2f}M → Cuối kỳ TB ${final_liq_m:,.2f}M ({liq_drop_pct:+.1%}) · Sàn 1 path crunch: ${floor_liq_m:,.2f}M."
+                )
+
+    st.divider()
+    tbl_ctrl_1, tbl_ctrl_2 = st.columns([2.6, 1.0])
+    with tbl_ctrl_1:
+        show_full_tab4_cols = st.checkbox(
+            "Hiển thị toàn bộ chỉ số mở rộng (CI95, Closeout, VaR99, Scale...)",
+            value=False,
+            key="tab4_show_full_cols",
+        )
+    with tbl_ctrl_2:
+        if not view_df.empty:
+            st.download_button(
+                "⬇ Tải kết quả CSV",
+                data=view_df.to_csv(index=False).encode("utf-8"),
+                file_name="lending-risk-results.csv",
+                mime="text/csv",
+                use_container_width=True,
+                key="download_unified_csv",
+            )
+
+    core_tab4_cols = [
+        "LTV",
+        "LT*",
+        "LB*",
+        "Max Debt Ceiling* ($)",
+        "P(Liquidation)",
+        "P(Bad Debt)",
+        "CVaR99/InitialDebt",
+        "Peak Liquidation Slippage",
+        "Feasible",
+    ]
+    display_view_df = (
+        view_df
+        if (show_full_tab4_cols or view_df.empty)
+        else view_df[[c for c in core_tab4_cols if c in view_df.columns]]
     )
     st.dataframe(
-        view_df,
+        display_view_df,
         use_container_width=True,
         hide_index=True,
         column_config={
@@ -1959,134 +2332,44 @@ with table_tab:
             "Feasible": st.column_config.CheckboxColumn("Đạt ngưỡng"),
         },
     )
-    if not view_df.empty:
-        st.download_button(
-            "Tải kết quả CSV",
-            data=view_df.to_csv(index=False).encode("utf-8"),
-            file_name="lending-risk-results.csv",
-            mime="text/csv",
-            key="download_unified_csv",
-        )
 
 # ==============================================================================
 # TAB 5: Live Market, Chainlink, Uniswap V3 QuoterV2, GARCH(1,1) & Merton Inputs
 # ==============================================================================
 with inputs_tab:
-    st.subheader("Dữ liệu thị trường & on-chain")
+    st.subheader("Dữ liệu thị trường & đầu vào cốt lõi")
     if snapshot.get("is_offline_demo"):
         fallback_reason = st.session_state.get("offline_fallback_reason")
         extra_reason = f" Lý do fallback: {fallback_reason}" if fallback_reason else ""
         st.warning(
             f"⚠️ DỮ LIỆU DEMO OFFLINE (Không phải dữ liệu live) — Đang dùng bộ dữ liệu hiệu chỉnh chuẩn Mainnet ngoại tuyến.{extra_reason}"
         )
-    st.caption(
-        f"Dữ liệu được truy vấn cho phiên phân tích lúc {timestamp}. "
-        f"Các giá trị dưới đây được dùng làm đầu vào cho đường ống mô phỏng {opt_cfg_used.n_sims:,} paths hợp nhất."
-    )
+    if haircut_pct_used > 0.0:
+        st.warning(
+            f"⚠️ **LP Haircut đang bật:** Cắt giảm **{haircut_pct_used:.0%}** độ sâu thanh khoản DEX "
+            f"khi ETH giảm **≥ {haircut_trig_used:.0%}** (kích hoạt trên **{crunch_rate_used:.1%}** paths)."
+        )
+
     flex_mode_desc = (
-        "Mode A (Pegged Debt Assumption): 1 FLEX = $1.00 cố định"
+        "Mode A (Pegged $1.00)"
         if opt_cfg_used.flex_price_mode == "pegged"
-        else f"Mode B (FLEX Stress Scenario): shock {opt_cfg_used.flex_scenario_shock_pct:+.1%}"
+        else f"Mode B (Shock {opt_cfg_used.flex_scenario_shock_pct:+.1%})"
     )
     cf_mode_desc = (
-        f"Dynamic CF (Aave V3 · HF < {opt_cfg_used.hf_full_liquidation_threshold:.2f} → 100%)"
+        f"Dynamic CF (HF < {opt_cfg_used.hf_full_liquidation_threshold:.2f} → 100%)"
         if opt_cfg_used.enable_dynamic_close_factor
         else "Fixed CF (50%)"
     )
-    v4_switches_desc = (
-        f"Truncated Jumps: {'ON' if opt_cfg_used.use_truncated_downside_jumps else 'OFF'} · "
-        f"QuoterV2: {'ON' if opt_cfg_used.use_uniswap_v3_quoter else 'TVL Fallback'} · "
-        f"GARCH(1,1): {'ON' if opt_cfg_used.enable_garch_volatility else 'OFF'}"
-    )
-    st.info(
-        f"**Kiến trúc tài sản:** Collateral: **ETH** | "
-        f"Debt: **FLEX** | "
-        f"Numeraire: **USD** | "
-        f"Chế độ giá FLEX: **{flex_mode_desc}** "
-        f"(Nguồn: `{opt_cfg_used.flex_price_source}`) | "
-        f"**Động cơ V4:** {v4_switches_desc}"
-    )
+
     input_cols = st.columns(4)
     with input_cols[0]:
         st.metric("ETH · Binance", f"${market_data['binance_eth_price']:,.2f}")
     with input_cols[1]:
         st.metric("ETH/USD · Chainlink", f"${oracle_data['oracle_price']:,.2f}")
     with input_cols[2]:
-        st.metric("Tuổi Chainlink oracle", f"{oracle_data['oracle_age_hours']:.2f} giờ")
+        st.metric("Oracle Delay (P90)", f"{oracle_data['oracle_p90_update_interval_hours']:.2f} giờ")
     with input_cols[3]:
         st.metric("Uniswap V3 · Pool TVL", f"${dex_data['liquidity_usd']:,.0f}")
-
-    detail_col, model_col = st.columns(2, gap="large")
-    with detail_col:
-        st.markdown("#### Chainlink ETH/USD")
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {"Thông số": "Giá oracle", "Giá trị": f"${oracle_data['oracle_price']:,.4f}"},
-                    {"Thông số": "Oracle age", "Giá trị": f"{oracle_data['oracle_age_hours']:.4f} giờ"},
-                    {
-                        "Thông số": "Median update interval",
-                        "Giá trị": f"{oracle_data['oracle_update_interval_hours']:.4f} giờ",
-                    },
-                    {
-                        "Thông số": "P90 update interval (được dùng làm delay proxy)",
-                        "Giá trị": f"{oracle_data['oracle_p90_update_interval_hours']:.4f} giờ",
-                    },
-                    {"Thông số": "Round ID", "Giá trị": f"{oracle_data['round_id']:,}"},
-                    {"Thông số": "Số rounds lấy mẫu", "Giá trị": f"{oracle_data['sampled_rounds']:,}"},
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
-        with st.expander("Chi tiết pool Uniswap V3"):
-            st.write(f"**Pool address:** `{dex_data['pool_address']}`")
-            st.write(f"**Token0 / Token1:** `{dex_data['token0']}` / `{dex_data['token1']}`")
-            st.write(f"**Tick hiện tại:** {dex_data['tick']:,}")
-            st.write(f"**Active liquidity:** {dex_data['active_liquidity']:,}")
-            st.write(f"**USDC balance:** {dex_data['usdc_balance']:,.2f} USDC")
-            st.write(f"**WETH balance:** {dex_data['weth_balance']:,.4f} WETH")
-
-    with model_col:
-        st.markdown("#### Dữ liệu hiệu chỉnh Merton, GARCH(1,1) & cấu hình")
-        garch_info = merton_params.get("garch") or {}
-        garch_rows = []
-        if garch_info:
-            garch_rows = [
-                {"Thông số": "GARCH(1,1) ω", "Giá trị": f"{float(garch_info['omega']):.3e}"},
-                {"Thông số": "GARCH(1,1) α / β", "Giá trị": f"{float(garch_info['alpha']):.4f} / {float(garch_info['beta']):.4f}"},
-                {"Thông số": "GARCH(1,1) persistence (α+β)", "Giá trị": f"{float(garch_info['persistence']):.4f}"},
-                {"Thông số": "GARCH σ₀ hiện tại (annual)", "Giá trị": f"{float(garch_info['current_annual_vol']):.2%}"},
-                {"Thông số": "GARCH σ dài hạn (annual)", "Giá trị": f"{float(garch_info['long_run_annual_vol']):.2%}"},
-            ]
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {"Thông số": "μ log-drift (annual)", "Giá trị": f"{merton_params['mu']:.2%}"},
-                    {"Thông số": "Merton σ (annual)", "Giá trị": f"{merton_params['sigma']:.2%}"},
-                    {"Thông số": "Jump intensity λ", "Giá trị": f"{merton_params['lam']:.4f} / năm"},
-                    {"Thông số": "Jump mean μj", "Giá trị": f"{merton_params['mu_j']:.2%}"},
-                    {"Thông số": "Jump volatility σj", "Giá trị": f"{merton_params['sigma_j']:.2%}"},
-                    {"Thông số": "Số downside jumps", "Giá trị": f"{merton_params['jump_count']:,}"},
-                    *garch_rows,
-                    {"Thông số": "Borrow APR đang chạy", "Giá trị": f"{opt_cfg_used.borrow_apr:.0%}"},
-                    {"Thông số": "Chế độ Close Factor", "Giá trị": cf_mode_desc},
-                    {"Thông số": "Số borrower agents", "Giá trị": f"{opt_cfg_used.n_borrower_agents:,}"},
-                    {"Thông số": "Collateral Scale cơ sở", "Giá trị": f"{opt_cfg_used.borrower_collateral_scale:,.1f}x"},
-                    {"Thông số": "Số đường mô phỏng", "Giá trị": f"{opt_cfg_used.n_sims:,} (cố định)"},
-                    {
-                        "Thông số": "Thời hạn / bước thời gian",
-                        "Giá trị": f"{opt_cfg_used.horizon_days} ngày · {opt_cfg_used.steps_per_day} bước/ngày",
-                    },
-                    {
-                        "Thông số": "Khoảng LTV",
-                        "Giá trị": f"{opt_cfg_used.min_ltv:.0%}–{opt_cfg_used.max_ltv:.0%} (bước {opt_cfg_used.ltv_step:.0%})",
-                    },
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
 
     quoter_snap = snapshot.get("uniswap_quoter") or {}
     q_notionals_arr = np.asarray(quoter_snap.get("notional_usd", ()), dtype=float)
@@ -2094,7 +2377,7 @@ with inputs_tab:
     if q_notionals_arr.size >= 2 and q_slips_arr.size == q_notionals_arr.size:
         st.divider()
         q_source = str(quoter_snap.get("source", "tvl_proxy_fallback"))
-        st.markdown(f"#### Đường cong Thanh khoản đa-tick Uniswap V3 (QuoterV2 · `{q_source}`)")
+        st.markdown(f'<p class="panel-head">Đường cong Thanh khoản Uniswap V3 (QuoterV2 · <code>{q_source}</code>)</p>', unsafe_allow_html=True)
         tvl_denom = max(float(dex_data.get("liquidity_usd", opt_cfg_used.dex_liquidity_usd)), 1.0)
         proxy_curve = np.clip(
             float(opt_cfg_used.slippage_coefficient)
@@ -2125,7 +2408,31 @@ with inputs_tab:
                 hovertemplate="Notional: $%{x:,.2f}M<br>TVL Proxy Slippage: %{y:.2f}%<extra></extra>",
             )
         )
-        fig_quoter.update_layout(**_plotly_dark_layout(height=320, margin_t=40))
+        if haircut_pct_used > 0.0:
+            xp_q = np.concatenate(([0.0], q_notionals_arr)) if q_notionals_arr[0] > 0.0 else q_notionals_arr
+            fp_q = np.concatenate(([0.0], q_slips_arr)) if q_notionals_arr[0] > 0.0 else q_slips_arr
+            liq_scale_hc = max(1.0 - haircut_pct_used, 1e-6)
+            eff_notionals_hc = q_notionals_arr / liq_scale_hc
+            hc_curve = np.clip(
+                np.interp(eff_notionals_hc, xp_q, fp_q, left=0.0, right=float(fp_q[-1])),
+                0.0,
+                float(opt_cfg_used.max_slippage),
+            )
+            fig_quoter.add_trace(
+                go.Scatter(
+                    x=q_notionals_arr / 1e6,
+                    y=hc_curve * 100.0,
+                    mode="lines+markers",
+                    name=f"QuoterV2 sau LP Haircut (-{haircut_pct_used:.0%})",
+                    line=dict(color="#f43f5e", width=2.2, dash="dot"),
+                    marker=dict(color="#f43f5e", size=6),
+                    hovertemplate=(
+                        f"Notional: $%{{x:,.2f}}M<br>"
+                        f"Slippage sau LP Haircut (-{haircut_pct_used:.0%}): %{{y:.2f}}%<extra></extra>"
+                    ),
+                )
+            )
+        fig_quoter.update_layout(**_plotly_dark_layout(height=330, margin_t=40))
         fig_quoter.update_layout(
             xaxis=dict(
                 title="Quy mô lệnh bán ETH quy đổi ($M USD)",
@@ -2142,3 +2449,86 @@ with inputs_tab:
             ),
         )
         st.plotly_chart(fig_quoter, use_container_width=True, key="chart_tab6_quoter")
+
+    garch_info = merton_params.get("garch") or {}
+    haircut_rows = (
+        [
+            {
+                "Thông số": "LP Haircut",
+                "Giá trị": f"-{haircut_pct_used:.0%} khi ETH ≤ -{haircut_trig_used:.0%} · {crunch_rate_used:.1%} paths",
+            }
+        ]
+        if haircut_pct_used > 0.0
+        else []
+    )
+    core_summary_rows = [
+        {"Thông số": "Merton σ (annual)", "Giá trị": f"{merton_params['sigma']:.2%}"},
+        {"Thông số": "Jump λ / μj", "Giá trị": f"{merton_params['lam']:.2f} /năm · μj {merton_params['mu_j']:.2%}"},
+        *(
+            [
+                {
+                    "Thông số": "GARCH σ₀ / σ dài hạn",
+                    "Giá trị": f"{float(garch_info['current_annual_vol']):.2%} / {float(garch_info['long_run_annual_vol']):.2%}",
+                }
+            ]
+            if garch_info
+            else []
+        ),
+        {"Thông số": "Borrow APR", "Giá trị": f"{opt_cfg_used.borrow_apr:.0%}"},
+        {"Thông số": "Chế độ Close Factor", "Giá trị": cf_mode_desc},
+        {"Thông số": "Chế độ giá FLEX", "Giá trị": flex_mode_desc},
+        *haircut_rows,
+    ]
+    st.markdown('<p class="panel-head">Tham số Hiệu chỉnh &amp; Cấu hình Cốt lõi</p>', unsafe_allow_html=True)
+    st.dataframe(pd.DataFrame(core_summary_rows), use_container_width=True, hide_index=True)
+
+    with st.expander("🔧 Chi tiết kỹ thuật On-chain & Hiệu chỉnh mô hình", expanded=False):
+        detail_col, model_col = st.columns(2, gap="large")
+        with detail_col:
+            st.markdown("#### Chainlink ETH/USD & Uniswap V3 Pool")
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {"Thông số": "Giá oracle", "Giá trị": f"${oracle_data['oracle_price']:,.4f}"},
+                        {"Thông số": "Oracle age", "Giá trị": f"{oracle_data['oracle_age_hours']:.4f} giờ"},
+                        {"Thông số": "Median update interval", "Giá trị": f"{oracle_data['oracle_update_interval_hours']:.4f} giờ"},
+                        {"Thông số": "P90 update interval (delay proxy)", "Giá trị": f"{oracle_data['oracle_p90_update_interval_hours']:.4f} giờ"},
+                        {"Thông số": "Round ID / Số rounds", "Giá trị": f"{oracle_data['round_id']:,} ({oracle_data['sampled_rounds']:,} rounds)"},
+                        {"Thông số": "Pool address", "Giá trị": str(dex_data["pool_address"])},
+                        {"Thông số": "Token0 / Token1", "Giá trị": f"{dex_data['token0']} / {dex_data['token1']}"},
+                        {"Thông số": "Tick / Active liquidity", "Giá trị": f"{dex_data['tick']:,} / {dex_data['active_liquidity']:,}"},
+                        {"Thông số": "USDC / WETH balance", "Giá trị": f"{dex_data['usdc_balance']:,.2f} USDC · {dex_data['weth_balance']:,.4f} WETH"},
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        with model_col:
+            st.markdown("#### Chi tiết Merton, GARCH(1,1) & Cấu hình")
+            garch_full_rows = []
+            if garch_info:
+                garch_full_rows = [
+                    {"Thông số": "GARCH(1,1) ω", "Giá trị": f"{float(garch_info['omega']):.3e}"},
+                    {"Thông số": "GARCH(1,1) α / β", "Giá trị": f"{float(garch_info['alpha']):.4f} / {float(garch_info['beta']):.4f}"},
+                    {"Thông số": "GARCH(1,1) persistence (α+β)", "Giá trị": f"{float(garch_info['persistence']):.4f}"},
+                    {"Thông số": "GARCH σ₀ / σ dài hạn", "Giá trị": f"{float(garch_info['current_annual_vol']):.2%} / {float(garch_info['long_run_annual_vol']):.2%}"},
+                ]
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {"Thông số": "Cập nhật dữ liệu lúc", "Giá trị": timestamp},
+                        {"Thông số": "μ log-drift (annual)", "Giá trị": f"{merton_params['mu']:.2%}"},
+                        {"Thông số": "Merton σ (annual)", "Giá trị": f"{merton_params['sigma']:.2%}"},
+                        {"Thông số": "Jump λ / μj / σj", "Giá trị": f"{merton_params['lam']:.4f} /năm · {merton_params['mu_j']:.2%} · {merton_params['sigma_j']:.2%}"},
+                        {"Thông số": "Số downside jumps", "Giá trị": f"{merton_params['jump_count']:,}"},
+                        *garch_full_rows,
+                        {"Thông số": "Truncated Jumps / QuoterV2 / GARCH", "Giá trị": f"{'ON' if opt_cfg_used.use_truncated_downside_jumps else 'OFF'} / {'ON' if opt_cfg_used.use_uniswap_v3_quoter else 'OFF'} / {'ON' if opt_cfg_used.enable_garch_volatility else 'OFF'}"},
+                        {"Thông số": "Borrowers / Base Scale", "Giá trị": f"{opt_cfg_used.n_borrower_agents:,} agents · {opt_cfg_used.borrower_collateral_scale:,.1f}x"},
+                        {"Thông số": "Mô phỏng / Kỳ hạn", "Giá trị": f"{opt_cfg_used.n_sims:,} paths · {opt_cfg_used.horizon_days} ngày ({opt_cfg_used.steps_per_day} bước/ngày)"},
+                        {"Thông số": "Khoảng LTV", "Giá trị": f"{opt_cfg_used.min_ltv:.0%}–{opt_cfg_used.max_ltv:.0%} (bước {opt_cfg_used.ltv_step:.0%})"},
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )

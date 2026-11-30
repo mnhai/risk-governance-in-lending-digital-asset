@@ -618,6 +618,73 @@ def summarize_portfolio_simulation(
         "Borrower HF Breach Rate": float(agent_result.get("Borrower_HF_Breach_Rate", 0.0)),
         "Borrower Liquidation Rate": float(agent_result.get("Borrower_Liquidation_Rate", 0.0)),
         "Borrower Bad Debt Rate": float(agent_result.get("Borrower_Bad_Debt_Rate", 0.0)),
+        "Liquidity Crunch Rate": float(agent_result.get("Liquidity_Crunch_Scenario_Rate", 0.0)),
+    }
+
+
+def summarize_liquidity_crunch_regimes(agent_result: dict) -> dict | None:
+    """Split Monte Carlo scenario diagnostics into Normal vs. Liquidity Crunch regimes."""
+    if not bool(agent_result.get("Liquidity_Haircut_Active", False)):
+        return None
+
+    crunch_mask = np.asarray(agent_result["Liquidity_Crunch_Scenarios"], dtype=bool)
+    bad_debts = np.asarray(agent_result["Bad_Debt_Scenarios"], dtype=float)
+    liq_flags = np.asarray(agent_result["Liquidation_Flag_Scenarios"], dtype=bool)
+    hf_breaches = np.asarray(agent_result["Health_Factor_Breach_Scenarios"], dtype=bool)
+    peak_slips = np.asarray(agent_result["Peak_Liquidation_Slippage_Scenarios"], dtype=float)
+    slip_costs = np.asarray(agent_result["Slippage_Cost_Scenarios"], dtype=float)
+    min_hfs = np.asarray(agent_result["Minimum_Health_Factor_Scenarios"], dtype=float)
+    initial_debt = float(agent_result.get("Initial_Debt", 0.0))
+    n_sims = int(crunch_mask.size)
+    total_bd_all = float(np.sum(bad_debts))
+
+    def _group_stats(mask: np.ndarray) -> dict:
+        count = int(np.sum(mask))
+        share = float(count / n_sims) if n_sims > 0 else 0.0
+        if count == 0:
+            return {
+                "count": 0,
+                "share": share,
+                "p_hf_breach": 0.0,
+                "p_liquidation": 0.0,
+                "p_bad_debt": 0.0,
+                "mean_peak_slippage": 0.0,
+                "p99_peak_slippage": 0.0,
+                "max_peak_slippage": 0.0,
+                "mean_slippage_cost": 0.0,
+                "mean_bad_debt": 0.0,
+                "cvar99_bad_debt": 0.0,
+                "cvar99_ratio": 0.0,
+                "mean_min_hf": float("nan"),
+                "share_of_total_bad_debt": 0.0,
+            }
+        bd_slice = bad_debts[mask]
+        slip_slice = peak_slips[mask]
+        cvar99_bd = _cvar_upper_tail(bd_slice, alpha=0.99)
+        return {
+            "count": count,
+            "share": share,
+            "p_hf_breach": float(np.mean(hf_breaches[mask])),
+            "p_liquidation": float(np.mean(liq_flags[mask])),
+            "p_bad_debt": float(np.mean(bd_slice > 1e-8)),
+            "mean_peak_slippage": float(np.mean(slip_slice)),
+            "p99_peak_slippage": float(np.quantile(slip_slice, 0.99)),
+            "max_peak_slippage": float(np.max(slip_slice)),
+            "mean_slippage_cost": float(np.mean(slip_costs[mask])),
+            "mean_bad_debt": float(np.mean(bd_slice)),
+            "cvar99_bad_debt": cvar99_bd,
+            "cvar99_ratio": (cvar99_bd / initial_debt) if initial_debt > 0.0 else float("inf"),
+            "mean_min_hf": float(np.mean(min_hfs[mask])),
+            "share_of_total_bad_debt": float(np.sum(bd_slice) / total_bd_all) if total_bd_all > 1e-12 else 0.0,
+        }
+
+    return {
+        "n_sims": n_sims,
+        "haircut_pct": float(agent_result.get("Liquidity_Haircut_Pct", 0.0)),
+        "initial_debt_usd": initial_debt,
+        "normal": _group_stats(~crunch_mask),
+        "crunch": _group_stats(crunch_mask),
+        "all": _group_stats(np.ones(n_sims, dtype=bool)),
     }
 
 
@@ -688,6 +755,8 @@ def find_max_debt_ceiling(
     # Step A: Minimum scale feasibility check
     min_ok, min_metrics, min_violations, min_agent_res, min_scale_cfg = _eval_scale(min_scale_f)
     eval_count = 1
+    min_crunch_regimes = summarize_liquidity_crunch_regimes(min_agent_res)
+    eff_liq_history = [float(x) for x in min_agent_res.get("Effective_Liquidity_History", ())]
     if not min_ok:
         min_metrics = summarize_portfolio_simulation(min_agent_res, ltv, min_scale_cfg, compute_cvar_ci=True)
         return {
@@ -701,6 +770,9 @@ def find_max_debt_ceiling(
             "violated_metrics": tuple(v[0] for v in min_violations),
             "metrics": min_metrics,
             "min_scale_metrics": min_metrics,
+            "crunch_regimes": min_crunch_regimes,
+            "min_scale_crunch_regimes": min_crunch_regimes,
+            "effective_liquidity_history": eff_liq_history,
         }
 
     # Step B: Upper bound check
@@ -717,6 +789,9 @@ def find_max_debt_ceiling(
             "violated_metrics": (),
             "metrics": min_metrics,
             "min_scale_metrics": min_metrics,
+            "crunch_regimes": min_crunch_regimes,
+            "min_scale_crunch_regimes": min_crunch_regimes,
+            "effective_liquidity_history": eff_liq_history,
         }
 
     max_ok, max_metrics, max_violations, max_agent_res, max_scale_cfg = _eval_scale(upper_scale)
@@ -735,6 +810,9 @@ def find_max_debt_ceiling(
             "violated_metrics": (),
             "metrics": max_metrics,
             "min_scale_metrics": min_metrics,
+            "crunch_regimes": summarize_liquidity_crunch_regimes(max_agent_res),
+            "min_scale_crunch_regimes": min_crunch_regimes,
+            "effective_liquidity_history": eff_liq_history,
         }
 
     # Step C: Geometric (log-space) binary search
@@ -766,6 +844,11 @@ def find_max_debt_ceiling(
         if best_is_min
         else summarize_portfolio_simulation(best_agent_res, ltv, best_scale_cfg, compute_cvar_ci=True)
     )
+    best_crunch_regimes = (
+        min_crunch_regimes
+        if best_is_min
+        else summarize_liquidity_crunch_regimes(best_agent_res)
+    )
 
     return {
         "status": "FEASIBLE",
@@ -778,6 +861,9 @@ def find_max_debt_ceiling(
         "violated_metrics": tuple(v[0] for v in last_infeasible_violations),
         "metrics": best_metrics,
         "min_scale_metrics": min_metrics,
+        "crunch_regimes": best_crunch_regimes,
+        "min_scale_crunch_regimes": min_crunch_regimes,
+        "effective_liquidity_history": eff_liq_history,
     }
 
 
@@ -958,11 +1044,18 @@ def optimize_hierarchical_ltv_debt_ceiling(
             "min_scale_metrics_by_ltv": {},
             "optimal_scale_metrics_by_ltv": {},
             "min_scale_candidates_df": pd.DataFrame(),
+            "liquidity_crunch_rate": 0.0,
+            "effective_liquidity_history": [],
+            "optimal_crunch_by_ltv": {},
+            "min_scale_crunch_by_ltv": {},
         }
 
     candidate_rows = []
     min_metrics_by_bundle = {}
     optimal_metrics_by_bundle = {}
+    min_crunch_by_bundle = {}
+    optimal_crunch_by_bundle = {}
+    effective_liquidity_history: list[float] = []
     total_valid = len(valid_bundles)
     for idx, (ltv, lt, lb) in enumerate(valid_bundles, start=1):
         if progress_callback is not None:
@@ -981,8 +1074,13 @@ def optimize_hierarchical_ltv_debt_ceiling(
             max_iter=max_iter,
             rel_tol=rel_tol,
         )
-        min_metrics_by_bundle[(float(ltv), float(lt), float(lb))] = dc_res["min_scale_metrics"]
-        optimal_metrics_by_bundle[(float(ltv), float(lt), float(lb))] = dc_res["metrics"]
+        bundle_key_loop = (float(ltv), float(lt), float(lb))
+        min_metrics_by_bundle[bundle_key_loop] = dc_res["min_scale_metrics"]
+        optimal_metrics_by_bundle[bundle_key_loop] = dc_res["metrics"]
+        min_crunch_by_bundle[bundle_key_loop] = dc_res.get("min_scale_crunch_regimes")
+        optimal_crunch_by_bundle[bundle_key_loop] = dc_res.get("crunch_regimes")
+        if not effective_liquidity_history:
+            effective_liquidity_history = list(dc_res.get("effective_liquidity_history", ()))
         m = dc_res["metrics"]
         is_feasible = dc_res["status"] != "INFEASIBLE"
         candidate_rows.append(
@@ -1022,6 +1120,8 @@ def optimize_hierarchical_ltv_debt_ceiling(
     frontier_rows = []
     min_scale_metrics_by_ltv = {}
     optimal_scale_metrics_by_ltv = {}
+    min_scale_crunch_by_ltv = {}
+    optimal_crunch_by_ltv = {}
     for _, grp in candidates_df.groupby("LTV", sort=True):
         feas_grp = grp[grp["Feasible"]]
         if not feas_grp.empty:
@@ -1056,9 +1156,12 @@ def optimize_hierarchical_ltv_debt_ceiling(
 
         best_row["LT*"] = float(best_row["LT"])
         best_row["LB*"] = float(best_row["LB"])
-        bundle_key = (float(best_row["LTV"]), float(best_row["LT*"]), float(best_row["LB*"]))
-        min_scale_metrics_by_ltv[float(best_row["LTV"])] = min_metrics_by_bundle[bundle_key]
-        optimal_scale_metrics_by_ltv[float(best_row["LTV"])] = optimal_metrics_by_bundle[bundle_key]
+        ltv_float = float(best_row["LTV"])
+        bundle_key = (ltv_float, float(best_row["LT*"]), float(best_row["LB*"]))
+        min_scale_metrics_by_ltv[ltv_float] = min_metrics_by_bundle[bundle_key]
+        optimal_scale_metrics_by_ltv[ltv_float] = optimal_metrics_by_bundle[bundle_key]
+        min_scale_crunch_by_ltv[ltv_float] = min_crunch_by_bundle[bundle_key]
+        optimal_crunch_by_ltv[ltv_float] = optimal_crunch_by_bundle[bundle_key]
         frontier_rows.append(best_row)
 
     frontier_df = pd.DataFrame(frontier_rows).sort_values("LTV").reset_index(drop=True)
@@ -1068,6 +1171,7 @@ def optimize_hierarchical_ltv_debt_ceiling(
         .sort_values(["LTV", "LT", "LB"])
         .reset_index(drop=True)
     )
+    crunch_rate = float(next(iter(min_metrics_by_bundle.values())).get("Liquidity Crunch Rate", 0.0))
 
     if feasible_frontier.empty:
         summary = {
@@ -1083,6 +1187,10 @@ def optimize_hierarchical_ltv_debt_ceiling(
             "min_scale_metrics_by_ltv": min_scale_metrics_by_ltv,
             "optimal_scale_metrics_by_ltv": optimal_scale_metrics_by_ltv,
             "min_scale_candidates_df": min_scale_candidates_df,
+            "liquidity_crunch_rate": crunch_rate,
+            "effective_liquidity_history": effective_liquidity_history,
+            "optimal_crunch_by_ltv": optimal_crunch_by_ltv,
+            "min_scale_crunch_by_ltv": min_scale_crunch_by_ltv,
         }
     else:
         highest_ltv = (
@@ -1114,6 +1222,10 @@ def optimize_hierarchical_ltv_debt_ceiling(
             "min_scale_metrics_by_ltv": min_scale_metrics_by_ltv,
             "optimal_scale_metrics_by_ltv": optimal_scale_metrics_by_ltv,
             "min_scale_candidates_df": min_scale_candidates_df,
+            "liquidity_crunch_rate": crunch_rate,
+            "effective_liquidity_history": effective_liquidity_history,
+            "optimal_crunch_by_ltv": optimal_crunch_by_ltv,
+            "min_scale_crunch_by_ltv": min_scale_crunch_by_ltv,
         }
 
     return frontier_df, candidates_df, summary
@@ -1549,6 +1661,13 @@ def run_v2_onchain_analysis_with_inputs(config: ModelConfig | None = None):
                 if config.flex_price_mode == "pegged"
                 else f"Mode B (FLEX Stress Scenario): shock {config.flex_scenario_shock_pct:+.1%}"
             ),
+        },
+        "liquidity_crunch": {
+            "haircut_active": float(getattr(config, "liquidity_haircut_pct", 0.0)) > 0.0,
+            "haircut_pct": float(getattr(config, "liquidity_haircut_pct", 0.0)),
+            "trigger_pct": float(getattr(config, "liquidity_haircut_trigger_pct", 0.15)),
+            "recovery_steps": int(getattr(config, "liquidity_haircut_recovery_steps", 0)),
+            "baseline_liquidity_usd": float(config.dex_liquidity_usd),
         },
         "market": {
             "binance_eth_price": current_price,

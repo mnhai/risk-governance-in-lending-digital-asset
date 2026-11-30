@@ -45,6 +45,11 @@ class ModelConfig:
     slippage_exponent: float = 0.70
     max_slippage: float = 0.50
 
+    # Endogenous Liquidity Crunch (LP withdrawal stress test — disabled by default)
+    liquidity_haircut_trigger_pct: float = 0.15
+    liquidity_haircut_pct: float = 0.0
+    liquidity_haircut_recovery_steps: int = 0
+
     # V4 Quantitative Engine Defaults (Truncated Downside Jumps, GARCH(1,1), Uniswap V3 QuoterV2)
     use_truncated_downside_jumps: bool = True
     enable_garch_volatility: bool = True
@@ -135,6 +140,20 @@ class ModelConfig:
             raise ValueError("Slippage coefficient phải >= 0 và exponent phải > 0.")
         if not (0 < self.max_slippage < 1):
             raise ValueError("max_slippage phải thuộc (0, 1).")
+        if (
+            isinstance(self.liquidity_haircut_trigger_pct, bool)
+            or not math.isfinite(float(self.liquidity_haircut_trigger_pct))
+            or not (0.0 <= float(self.liquidity_haircut_trigger_pct) <= 1.0)
+        ):
+            raise ValueError("liquidity_haircut_trigger_pct phải thuộc [0, 1].")
+        if (
+            isinstance(self.liquidity_haircut_pct, bool)
+            or not math.isfinite(float(self.liquidity_haircut_pct))
+            or not (0.0 <= float(self.liquidity_haircut_pct) < 1.0)
+        ):
+            raise ValueError("liquidity_haircut_pct phải thuộc [0, 1).")
+        if isinstance(self.liquidity_haircut_recovery_steps, bool) or int(self.liquidity_haircut_recovery_steps) < 0:
+            raise ValueError("liquidity_haircut_recovery_steps không được âm.")
         if not (0 < self.min_ltv <= self.max_ltv < 1) or self.ltv_step <= 0:
             raise ValueError("Khoảng LTV không hợp lệ.")
         if self.max_bad_debt_probability < 0 or self.max_bad_debt_probability > 1:

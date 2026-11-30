@@ -1,12 +1,21 @@
 # Environment Variables
 .env
+*.env
 
-# Python Cache
+# Operating System Files
+.DS_Store
+Thumbs.db
+
+# Python Cache & Testing
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
+.pytest_cache/
+*.log
+
+# Environments
 env/
 venv/
 .venv/
@@ -16,3 +25,10 @@ venv/
 
 # AI Orchestrator Workspace
 .ai-workspace/
+
+# Hardhat Mainnet Fork Sandbox
+sandbox/node_modules/
+sandbox/cache/
+sandbox/artifacts/
+sandbox/last_params.json
+sandbox/remix_state.json

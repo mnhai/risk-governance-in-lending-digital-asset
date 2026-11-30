@@ -48,17 +48,33 @@ def scale_borrower_population(base_population: dict, scale: float) -> dict:
     }
 
 
-def _estimate_slippage_array(notional_usd: np.ndarray, config: ModelConfig) -> np.ndarray:
+def _estimate_slippage_array(
+    notional_usd: np.ndarray,
+    config: ModelConfig,
+    effective_liquidity: float | np.ndarray | None = None,
+) -> np.ndarray:
+    """Estimate execution slippage supporting both QuoterV2 curves and TVL proxy with LP haircut."""
     notional = np.maximum(np.asarray(notional_usd, dtype=float), 0.0)
+    base_liq = max(float(config.dex_liquidity_usd), 1.0)
+    eff_liq = (
+        np.maximum(np.asarray(effective_liquidity, dtype=float), 1.0)
+        if effective_liquidity is not None
+        else base_liq
+    )
     if config.use_uniswap_v3_quoter and len(config.slippage_curve_notional_usd) >= 2:
         xp = np.asarray(config.slippage_curve_notional_usd, dtype=float)
         fp = np.asarray(config.slippage_curve_rates, dtype=float)
         if xp[0] > 0.0:
             xp = np.concatenate(([0.0], xp))
             fp = np.concatenate(([0.0], fp))
-        slip = np.interp(notional, xp, fp, left=0.0, right=float(fp[-1]))
+        if effective_liquidity is not None:
+            liq_scale = np.clip(eff_liq / base_liq, 1e-6, 1.0)
+            eff_notional = notional / liq_scale
+        else:
+            eff_notional = notional
+        slip = np.interp(eff_notional, xp, fp, left=0.0, right=float(fp[-1]))
         return np.clip(slip, 0.0, config.max_slippage)
-    ratio = notional / max(float(config.dex_liquidity_usd), 1.0)
+    ratio = notional / eff_liq
     slip = config.slippage_coefficient * np.power(ratio, config.slippage_exponent)
     return np.clip(slip, 0.0, config.max_slippage)
 
@@ -205,6 +221,54 @@ def simulate_agent_based_portfolio(
     slippage_cost = np.zeros(n_sims, dtype=float)
     peak_liquidation_slippage = np.zeros(n_sims, dtype=float)
 
+    # ------------------------------------------------------------------
+    # Endogenous Liquidity Crunch state (precomputed across all MC paths)
+    # ------------------------------------------------------------------
+    haircut_pct = float(getattr(config, "liquidity_haircut_pct", 0.0))
+    haircut_enabled = haircut_pct > 0.0
+    haircut_trigger = float(getattr(config, "liquidity_haircut_trigger_pct", 0.15))
+    haircut_recovery = int(getattr(config, "liquidity_haircut_recovery_steps", 0))
+    effective_liquidity_usd = np.full(n_sims, float(config.dex_liquidity_usd), dtype=float)
+    has_haircut_triggered = np.zeros(n_sims, dtype=bool)
+    if haircut_enabled:
+        effective_liquidity_by_step = np.empty((n_steps, n_sims), dtype=float)
+        steps_since_haircut = np.full(n_sims, -1, dtype=np.int32)
+        rolling_window_steps = max(1, int(config.steps_per_day))
+        effective_liquidity_history: list[float] = [float(config.dex_liquidity_usd)]
+        for step_idx in range(n_steps):
+            step = step_idx + 1
+            lookback_step = max(0, step - rolling_window_steps)
+            lookback_price = paths[lookback_step]
+            m_price = paths[step]
+            drop_24h = (lookback_price - m_price) / np.maximum(lookback_price, eps)
+            drop_from_s0 = (paths[0] - m_price) / np.maximum(paths[0], eps)
+            path_drop = np.maximum(drop_24h, drop_from_s0)
+
+            new_triggers = (path_drop >= haircut_trigger) & ~has_haircut_triggered
+            if np.any(new_triggers):
+                has_haircut_triggered |= new_triggers
+                effective_liquidity_usd = np.where(
+                    has_haircut_triggered,
+                    float(config.dex_liquidity_usd) * (1.0 - haircut_pct),
+                    float(config.dex_liquidity_usd),
+                )
+                steps_since_haircut[new_triggers] = 0
+
+            if haircut_recovery > 0:
+                recovering = has_haircut_triggered & (steps_since_haircut >= 0)
+                steps_since_haircut[recovering] += 1
+                recovered = steps_since_haircut >= haircut_recovery
+                if np.any(recovered):
+                    effective_liquidity_usd[recovered] = float(config.dex_liquidity_usd)
+                    has_haircut_triggered[recovered] = False
+                    steps_since_haircut[recovered] = -1
+
+            effective_liquidity_by_step[step_idx] = effective_liquidity_usd
+            effective_liquidity_history.append(float(np.mean(effective_liquidity_usd)))
+    else:
+        effective_liquidity_by_step = None
+        effective_liquidity_history = [float(config.dex_liquidity_usd)] * n_rows
+
     # Exact pre-breach screening invariant:
     # Paths where no borrower ever breaches HF < 1.0 cannot trigger liquidations,
     # so collateral, debt, and min_hf remain exact without stepping through steps.
@@ -296,8 +360,13 @@ def simulate_agent_based_portfolio(
             sale_notional_usd = seize_amount_eth * market_price[None, :]
 
             # Liquidator agents assess aggregate order against shared liquidity pool
+            step_eff_liq = (
+                effective_liquidity_by_step[step_idx, active_idx]
+                if effective_liquidity_by_step is not None
+                else None
+            )
             preliminary_flow = np.sum(np.where(eligible, sale_notional_usd, 0.0), axis=0)
-            preliminary_slippage = _estimate_slippage_array(preliminary_flow, config)
+            preliminary_slippage = _estimate_slippage_array(preliminary_flow, config, step_eff_liq)
             preliminary_profit = (
                 sale_notional_usd * (1.0 - preliminary_slippage[None, :])
                 - repay_actual_usd
@@ -307,7 +376,7 @@ def simulate_agent_based_portfolio(
 
             # Reprice the executable flow once and execute profitable liquidations
             executable_flow = np.sum(np.where(candidates, sale_notional_usd, 0.0), axis=0)
-            step_slippage = _estimate_slippage_array(executable_flow, config)
+            step_slippage = _estimate_slippage_array(executable_flow, config, step_eff_liq)
             final_profit = (
                 sale_notional_usd * (1.0 - step_slippage[None, :])
                 - repay_actual_usd
@@ -348,7 +417,11 @@ def simulate_agent_based_portfolio(
     terminal_debt_usd = debt_flex * final_flex_price[None, :]
     terminal_notional_by_agent = collateral_eth * final_market_price[None, :]
     terminal_flow = np.sum(terminal_notional_by_agent, axis=0)
-    terminal_slippage = _estimate_slippage_array(terminal_flow, config)
+    terminal_slippage = _estimate_slippage_array(
+        terminal_flow,
+        config,
+        effective_liquidity_usd if haircut_enabled else None,
+    )
     terminal_recovery = terminal_notional_by_agent * (1.0 - terminal_slippage[None, :])
 
     slippage_cost += terminal_flow * terminal_slippage
@@ -404,4 +477,13 @@ def simulate_agent_based_portfolio(
         "FLEX_Price_Mode": config.flex_price_mode,
         "FLEX_Initial_Price": initial_flex_price,
         "FLEX_Price_Source": getattr(config, "flex_price_source", "assumed"),
+        # Liquidity Crunch diagnostics
+        "Liquidity_Haircut_Active": haircut_enabled,
+        "Liquidity_Haircut_Pct": haircut_pct if haircut_enabled else 0.0,
+        "Liquidity_Crunch_Steps": int(np.sum(has_haircut_triggered)),
+        "Liquidity_Crunch_Scenario_Rate": float(np.mean(has_haircut_triggered)) if haircut_enabled else 0.0,
+        "Liquidity_Crunch_Scenarios": has_haircut_triggered,
+        "Effective_Liquidity_Final_USD": float(np.mean(effective_liquidity_usd)),
+        "Effective_Liquidity_Scenarios": effective_liquidity_usd,
+        "Effective_Liquidity_History": effective_liquidity_history,
     }

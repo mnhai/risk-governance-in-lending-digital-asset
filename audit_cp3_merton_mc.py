@@ -211,6 +211,26 @@ def run_cp3_audit():
     print(f"  * Mode B (FLEX Shock -15%)    : Min HF trung bình = {np.mean(res_down['Minimum_Health_Factor_Scenarios']):.3f} | P(HF) = {np.mean(res_down['Health_Factor_Breach_Scenarios']):.2%} (HF tăng -> tốt lên)")
     print("  -> Kết luận: Kiến trúc ETH/FLEX/USD phản ánh đúng chiều tác động của giá tài sản nợ đến rủi ro thanh lý.")
 
+    # 5. Endogenous Liquidity Crunch (Liquidity Haircut Stress Test)
+    print("\n--- 5. Endogenous Liquidity Crunch: DEX Withdrawal Stress Test ---")
+    cfg_haircut_base = ModelConfig(n_sims=500, seed=42, borrower_collateral_scale=90.0, liquidity_haircut_pct=0.0)
+    cfg_haircut_stress = ModelConfig(
+        n_sims=500,
+        seed=42,
+        borrower_collateral_scale=90.0,
+        liquidity_haircut_pct=0.50,
+        liquidity_haircut_trigger_pct=0.15,
+    )
+    pop_haircut = generate_borrower_population(cfg_haircut_base)
+    res_hc_base = simulate_agent_based_portfolio(paths_test, 0.73, cfg_haircut_base, pop_haircut, 3500.0)
+    res_hc_stress = simulate_agent_based_portfolio(paths_test, 0.73, cfg_haircut_stress, pop_haircut, 3500.0)
+    cvar_hc_base = float(np.mean(np.sort(res_hc_base["Bad_Debt_Scenarios"])[int(0.99 * 500):]))
+    cvar_hc_stress = float(np.mean(np.sort(res_hc_stress["Bad_Debt_Scenarios"])[int(0.99 * 500):]))
+    print(f"  * Baseline (Thanh khoản DEX cố định $2M) : CVaR99 (LTV 73%) = ${cvar_hc_base:,.2f}")
+    print(f"  * LP Haircut (Cắt 50% khi ETH sập >=15%): CVaR99 (LTV 73%) = ${cvar_hc_stress:,.2f}")
+    print(f"  * Tỷ lệ paths kích hoạt rút thanh khoản    : {res_hc_stress['Liquidity_Crunch_Scenario_Rate']:.1%}")
+    print("  -> Kết luận: Khi thanh khoản bị rút nội sinh, slippage và nợ xấu tăng vọt, buộc Debt Ceiling/LTV phải co hẹp.")
+
     print("\nKết luận CP3:")
     print("  1. Độ dao động do seed đối với n_sims=2000 chỉ khoảng +-0.5% đến 0.8% (rất nhỏ).")
     print("  2. Cận trên Wilson CI95 luôn cao hơn điểm ước lượng khoảng 1.0% - 1.5%, tạo biên an toàn")
