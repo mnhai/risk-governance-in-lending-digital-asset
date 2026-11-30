@@ -699,7 +699,7 @@ def find_max_debt_ceiling(
     max_scale: float | None = None,
     max_iter: int = 12,
     rel_tol: float = 0.02,
-    max_debt_to_liquidity_ratio: float = 2.0,
+    max_debt_to_liquidity_ratio: float = 1.0,
 ) -> dict:
     """Solve for the endogenous liquidity-anchored maximum safe Debt Ceiling via log-space binary search."""
     config.validate()

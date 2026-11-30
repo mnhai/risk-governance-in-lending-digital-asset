@@ -73,7 +73,7 @@ def _estimate_slippage_array(
         else:
             eff_notional = notional
         slip = np.interp(eff_notional, xp, fp, left=0.0, right=float(fp[-1]))
-        return np.clip(slip, 0.0, config.max_slippage)
+        return np.clip(slip, 0.0, 0.9999)
     ratio = notional / eff_liq
     slip = config.slippage_coefficient * np.power(ratio, config.slippage_exponent)
     return np.clip(slip, 0.0, config.max_slippage)
@@ -408,7 +408,7 @@ def simulate_agent_based_portfolio(
         peak_liquidation_slippage[active_idx] = a_peak_slip
 
     # ------------------------------------------------------------------
-    # Terminal Closeout (Horizon Step)
+    # Terminal Closeout (Going-Concern: settle only distressed positions)
     # ------------------------------------------------------------------
     final_market_price = paths[-1]
     final_oracle_price = oracle_prices[-1]
@@ -416,32 +416,49 @@ def simulate_agent_based_portfolio(
 
     terminal_debt_usd = debt_flex * final_flex_price[None, :]
     terminal_notional_by_agent = collateral_eth * final_market_price[None, :]
-    terminal_flow = np.sum(terminal_notional_by_agent, axis=0)
+    has_open_debt = terminal_debt_usd > eps
+    collateral_exhausted = collateral_eth <= eps
+    terminal_market_hf = np.where(
+        has_open_debt,
+        (collateral_eth * final_market_price[None, :] * config.liquidation_threshold)
+        / np.maximum(terminal_debt_usd, eps),
+        np.inf,
+    )
+    terminal_oracle_hf = np.where(
+        has_open_debt,
+        (collateral_eth * final_oracle_price[None, :] * config.liquidation_threshold)
+        / np.maximum(terminal_debt_usd, eps),
+        np.inf,
+    )
+    needs_terminal_closeout = (
+        has_open_debt
+        & (~collateral_exhausted)
+        & ((terminal_market_hf < 1.0) | (terminal_oracle_hf < 1.0))
+    )
+
+    terminal_sell_notional = np.where(needs_terminal_closeout, terminal_notional_by_agent, 0.0)
+    terminal_flow = np.sum(terminal_sell_notional, axis=0)
     terminal_slippage = _estimate_slippage_array(
         terminal_flow,
         config,
         effective_liquidity_usd if haircut_enabled else None,
     )
-    terminal_recovery = terminal_notional_by_agent * (1.0 - terminal_slippage[None, :])
+    terminal_recovery = terminal_sell_notional * (1.0 - terminal_slippage[None, :])
 
     slippage_cost += terminal_flow * terminal_slippage
-    bad_debt_by_agent = np.maximum(terminal_debt_usd - terminal_recovery, 0.0)
+    realized_bad_debt_by_agent = np.where(collateral_exhausted, terminal_debt_usd, 0.0)
+    unhealthy_closeout_by_agent = np.where(
+        needs_terminal_closeout,
+        np.maximum(terminal_debt_usd - terminal_recovery, 0.0),
+        0.0,
+    )
+    bad_debt_by_agent = realized_bad_debt_by_agent + unhealthy_closeout_by_agent
     bad_debt_scenarios = np.sum(bad_debt_by_agent, axis=0)
 
-    collateral_exhausted = collateral_eth <= eps
-    realized_shortfall = np.sum(np.where(collateral_exhausted, bad_debt_by_agent, 0.0), axis=0)
-    closeout_shortfall = np.sum(np.where(~collateral_exhausted, bad_debt_by_agent, 0.0), axis=0)
-    terminal_hf = (
-        collateral_eth * final_oracle_price[None, :] * config.liquidation_threshold
-    ) / np.maximum(terminal_debt_usd, eps)
-    unhealthy_closeout_shortfall = np.sum(
-        np.where((~collateral_exhausted) & (terminal_hf < 1.0), bad_debt_by_agent, 0.0),
-        axis=0,
-    )
-    healthy_closeout_shortfall = np.sum(
-        np.where((~collateral_exhausted) & (terminal_hf >= 1.0), bad_debt_by_agent, 0.0),
-        axis=0,
-    )
+    realized_shortfall = np.sum(realized_bad_debt_by_agent, axis=0)
+    closeout_shortfall = np.sum(unhealthy_closeout_by_agent, axis=0)
+    unhealthy_closeout_shortfall = closeout_shortfall
+    healthy_closeout_shortfall = np.zeros(n_sims, dtype=float)
 
     liquidation_events_per_scenario = np.sum(liquidation_events, axis=0)
     liquidation_flag = liquidation_events_per_scenario > 0

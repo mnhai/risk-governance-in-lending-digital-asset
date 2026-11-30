@@ -254,7 +254,7 @@ with st.expander("⚙️ Tùy chỉnh lưới (LTV, LT, LB) & Tham số nâng ca
             value=0.0,
             step=10.0,
             key="opt_max_scale_input",
-            help="0 = tự động neo theo 2x thanh khoản DEX Uniswap V3.",
+            help="0 = tự động neo theo 1x thanh khoản DEX Uniswap V3.",
         )
     with r_c5:
         st.markdown(
@@ -2279,7 +2279,7 @@ with table_tab:
         "Feasible",
     ]
     display_view_df = (
-        view_df
+        view_df.drop(columns=["Expected Healthy Closeout Shortfall"], errors="ignore")
         if (show_full_tab4_cols or view_df.empty)
         else view_df[[c for c in core_tab4_cols if c in view_df.columns]]
     )
@@ -2320,7 +2320,6 @@ with table_tab:
             "Expected Loss": st.column_config.NumberColumn("Expected Loss", format="$%.2f"),
             "Expected Realized Loss": st.column_config.NumberColumn("Expected Realized Loss", format="$%.2f"),
             "Expected Unhealthy Closeout Shortfall": st.column_config.NumberColumn("Unhealthy Closeout ($)", format="$%.2f"),
-            "Expected Healthy Closeout Shortfall": st.column_config.NumberColumn("Healthy Closeout ($)", format="$%.2f"),
             "Expected Slippage Cost": st.column_config.NumberColumn("Expected Slippage Cost", format="$%.2f"),
             "Peak Liquidation Slippage": st.column_config.NumberColumn("Peak Slippage", format="percent"),
             "Mean Minimum HF": st.column_config.NumberColumn("Mean Minimum HF", format="%.3f"),
@@ -2416,7 +2415,7 @@ with inputs_tab:
             hc_curve = np.clip(
                 np.interp(eff_notionals_hc, xp_q, fp_q, left=0.0, right=float(fp_q[-1])),
                 0.0,
-                float(opt_cfg_used.max_slippage),
+                0.9999,
             )
             fig_quoter.add_trace(
                 go.Scatter(

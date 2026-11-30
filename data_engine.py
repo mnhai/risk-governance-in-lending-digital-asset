@@ -126,9 +126,9 @@ def _batch_garch_nll(
     return 0.5 * nll
 
 
-def fit_garch_11(non_jump_daily_log_returns: np.ndarray) -> dict:
-    """Fit a stationary GARCH(1,1) model using pure-NumPy Gaussian QMLE."""
-    arr = np.asarray(non_jump_daily_log_returns, dtype=np.float64).ravel()
+def fit_garch_11(daily_log_returns: np.ndarray) -> dict:
+    """Fit a stationary GARCH(1,1) model on continuous daily log returns using Gaussian QMLE."""
+    arr = np.asarray(daily_log_returns, dtype=np.float64).ravel()
     arr = arr[np.isfinite(arr)]
     if arr.size < 30:
         raise ValueError("Cần ít nhất 30 quan sát lợi suất hữu hạn để ước lượng GARCH(1,1).")
@@ -236,7 +236,7 @@ def calibrate_merton_parameters(
     else:
         jump_mean, jump_std = 0.0, 0.0
 
-    garch_params = fit_garch_11(diffusion_returns)
+    garch_params = fit_garch_11(returns)
 
     return {
         "mu": mu_log_annual,

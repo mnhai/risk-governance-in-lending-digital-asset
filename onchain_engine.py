@@ -321,7 +321,7 @@ def build_uniswap_v3_slippage_curve(
         conn_w3 = w3 if w3 is not None else _get_web3()
         for idx, sz in enumerate(sizes):
             if depth_exhausted:
-                slips.append(max(float(max_slippage), slips[-1] if slips else float(max_slippage)))
+                slips.append(0.9999)
                 ticks.append(None)
                 continue
             try:
@@ -333,7 +333,7 @@ def build_uniswap_v3_slippage_curve(
                 last_err = exc
                 if live_success_count >= 3:
                     depth_exhausted = True
-                    slips.append(max(float(max_slippage), slips[-1]))
+                    slips.append(0.9999)
                     ticks.append(None)
                 else:
                     break

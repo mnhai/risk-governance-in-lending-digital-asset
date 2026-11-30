@@ -130,6 +130,7 @@ class ModelEngineTests(unittest.TestCase):
             n_borrower_agents=1,
             horizon_days=1,
             steps_per_day=2,
+            oracle_delay_hours=24.0,
             min_borrow_utilization=1.0,
             max_borrow_utilization=1.0,
             dex_liquidity_usd=100_000,
@@ -137,13 +138,34 @@ class ModelEngineTests(unittest.TestCase):
             slippage_exponent=1.0,
             seed=11,
         )
-        flat_paths = np.full((3, 3), 3_500.0)
         profile = {
             "collateral_eth": np.array([1.0]),
             "borrow_utilization": np.array([0.5]),
         }
-        result = simulate_agent_based_portfolio(flat_paths, 0.5, cfg, profile, 3_500.0)
-        self.assertTrue(np.all(result["Slippage_Cost_Scenarios"] > 0.0))
+        # Going-Concern: healthy flat paths incur zero terminal closeout slippage
+        flat_paths = np.full((3, 3), 3_500.0)
+        healthy_res = simulate_agent_based_portfolio(flat_paths, 0.5, cfg, profile, 3_500.0)
+        self.assertTrue(np.all(healthy_res["Slippage_Cost_Scenarios"] == 0.0))
+        self.assertTrue(np.all(healthy_res["Healthy_Closeout_Shortfall_Scenarios"] == 0.0))
+
+        # Going-Concern: terminal crash hidden by 24h oracle lag is caught by terminal_market_hf < 1.0
+        distressed_profile = {
+            "collateral_eth": np.array([1.0]),
+            "borrow_utilization": np.array([1.0]),
+        }
+        lagged_crash_paths = np.array(
+            [
+                [3_500.0, 3_500.0, 3_500.0],
+                [3_500.0, 3_500.0, 3_500.0],
+                [1_500.0, 1_500.0, 1_500.0],
+            ]
+        )
+        distressed_res = simulate_agent_based_portfolio(
+            lagged_crash_paths, 0.70, cfg, distressed_profile, 3_500.0
+        )
+        self.assertTrue(np.all(distressed_res["Slippage_Cost_Scenarios"] > 0.0))
+        self.assertTrue(np.all(distressed_res["Healthy_Closeout_Shortfall_Scenarios"] == 0.0))
+        self.assertTrue(np.all(distressed_res["Unhealthy_Closeout_Shortfall_Scenarios"] > 0.0))
 
     def test_severe_negative_price_shock_increases_bad_debt_risk(self):
         cfg = ModelConfig(
@@ -902,6 +924,132 @@ class EndogenousLiquidityCrunchTests(unittest.TestCase):
             self.assertIn(ltv_k, summary["optimal_crunch_by_ltv"])
             self.assertIn(ltv_k, summary["min_scale_crunch_by_ltv"])
             self.assertEqual(summary["min_scale_crunch_by_ltv"][ltv_k]["crunch"]["count"], 30)
+
+
+class QuantitativeUpgradeTests(unittest.TestCase):
+    """Verify Item A (QuoterV2 0.9999 clip), Item B (Going-Concern + 1x cap), and Item D (ARJI-GARCH)."""
+
+    def test_item_a_quoter_curve_allows_exhaustion_up_to_0_9999(self):
+        from agent_engine import _estimate_slippage_array
+        from onchain_engine import build_uniswap_v3_slippage_curve
+
+        cfg_q = ModelConfig(
+            use_uniswap_v3_quoter=True,
+            max_slippage=0.50,
+            slippage_curve_notional_usd=(1_000_000.0, 5_000_000.0, 50_000_000.0),
+            slippage_curve_rates=(0.01, 0.25, 0.9999),
+        )
+        slips_q = _estimate_slippage_array(np.array([50_000_000.0]), cfg_q)
+        self.assertGreater(float(slips_q[0]), 0.50)
+        self.assertAlmostEqual(float(slips_q[0]), 0.9999, places=6)
+
+        # TVL fallback branch still honors config.max_slippage (0.50)
+        cfg_tvl = ModelConfig(use_uniswap_v3_quoter=False, dex_liquidity_usd=100_000.0, max_slippage=0.50)
+        slips_tvl = _estimate_slippage_array(np.array([50_000_000.0]), cfg_tvl)
+        self.assertAlmostEqual(float(slips_tvl[0]), 0.50, places=6)
+
+        # build_uniswap_v3_slippage_curve depth_exhausted branch pads 0.9999 instead of 0.50
+        class _FakeFunc:
+            def __init__(self, amt_wei):
+                self.amt_wei = amt_wei
+
+            def call(self):
+                amt_eth = self.amt_wei / 1e18
+                if amt_eth > 500.0:
+                    raise RuntimeError("Liquidity depth exhausted")
+                slip = min(0.20, 0.0002 * amt_eth)
+                out_usdc = int(round(amt_eth * 2000.0 * (1.0 - slip) * 1e6))
+                return (out_usdc, 0, 5, 120000)
+
+        class _FakeQuoter:
+            class functions:
+                @staticmethod
+                def quoteExactInputSingle(params):
+                    return _FakeFunc(params[2])
+
+        class _FakeEth:
+            @staticmethod
+            def contract(address=None, abi=None):
+                return _FakeQuoter()
+
+        class _FakeWeb3:
+            eth = _FakeEth()
+
+        curve = build_uniswap_v3_slippage_curve(
+            2000.0,
+            eth_sizes=(10.0, 50.0, 200.0, 500.0, 5000.0),
+            max_slippage=0.50,
+            w3=_FakeWeb3(),
+        )
+        self.assertEqual(curve["source"], "quoter_v2")
+        self.assertAlmostEqual(curve["slippage"][-1], 0.9999, places=6)
+
+    def test_item_b_going_concern_and_1x_liquidity_cap(self):
+        import inspect
+        from main import find_max_debt_ceiling
+
+        sig = inspect.signature(find_max_debt_ceiling)
+        self.assertEqual(sig.parameters["max_debt_to_liquidity_ratio"].default, 1.0)
+
+        cfg = ModelConfig(n_sims=100, seed=42, horizon_days=2, steps_per_day=4)
+        pop = generate_borrower_population(cfg)
+        paths = np.full((9, 100), 3000.0)
+        res = simulate_agent_based_portfolio(paths, 0.72, cfg, pop, oracle_anchor_price=3000.0)
+        self.assertTrue(np.all(res["Healthy_Closeout_Shortfall_Scenarios"] == 0.0))
+        self.assertTrue(np.all(res["Bad_Debt_Scenarios"] == 0.0))
+
+    def test_item_d_arji_garch_syncs_jumps_without_double_counting(self):
+        import math
+        import pandas as pd
+        from data_engine import calibrate_merton_parameters, fit_garch_11
+
+        rng = np.random.default_rng(123)
+        rets = rng.normal(0.0, 0.025, size=500)
+        rets[150] = -0.25  # big downside jump
+        rets[320] = -0.22  # big downside jump
+        df = pd.DataFrame({"log_return": rets})
+        cal = calibrate_merton_parameters(df, jump_threshold_sigma=3.0)
+        garch_full = fit_garch_11(rets)
+        self.assertAlmostEqual(cal["garch"]["omega"], garch_full["omega"], places=12)
+        self.assertAlmostEqual(cal["garch"]["alpha"], garch_full["alpha"], places=12)
+        self.assertAlmostEqual(cal["garch"]["beta"], garch_full["beta"], places=12)
+
+        # Verify simulated GARCH+jump daily variance matches conditional variance (no double-counting)
+        cfg = ModelConfig(
+            horizon_days=3,
+            steps_per_day=24,
+            n_sims=6000,
+            seed=7,
+            enable_garch_volatility=True,
+            use_truncated_downside_jumps=True,
+        )
+        lam = 40.0
+        mu_j = -0.10
+        sigma_j = 0.04
+        daily_var = 0.0018
+        params = {
+            "mu": 0.0,
+            "mu_diffusion_log": 0.0,
+            "sigma": math.sqrt(daily_var * 365.0),
+            "lam": lam,
+            "mu_j": mu_j,
+            "sigma_j": sigma_j,
+            "garch": {
+                "omega": 1e-5,
+                "alpha": 0.25,
+                "beta": 0.70,
+                "current_daily_var": daily_var,
+            },
+        }
+        paths = simulate_merton_jump_diffusion(2000.0, params, cfg)
+        day1_log_ret = np.log(paths[24] / paths[0])
+        day2_log_ret = np.log(paths[48] / paths[24])
+        # Day 1 total variance should match daily_var (~0.0018) rather than ~0.0018 + v_J (~0.00308)
+        self.assertAlmostEqual(float(np.var(day1_log_ret)), daily_var, delta=0.00045)
+        # Paths that jumped on Day 1 must show higher Day 2 variance (volatility clustering!)
+        extreme_mask = day1_log_ret < np.quantile(day1_log_ret, 0.05)
+        calm_mask = np.abs(day1_log_ret) < np.quantile(np.abs(day1_log_ret), 0.50)
+        self.assertGreater(float(np.var(day2_log_ret[extreme_mask])), float(np.var(day2_log_ret[calm_mask])) * 1.3)
 
 
 if __name__ == "__main__":

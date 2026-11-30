@@ -191,6 +191,23 @@ def simulate_merton_jump_diffusion(
     rng = np.random.default_rng(config.seed)
     z = rng.standard_normal((n_steps, n_sims))
 
+    jump_counts = rng.poisson(lam * dt, size=(n_steps, n_sims))
+    if config.use_truncated_downside_jumps:
+        jump_totals = np.zeros((n_steps, n_sims), dtype=np.float64)
+        flat_counts = jump_counts.ravel()
+        nz_idx = np.flatnonzero(flat_counts > 0)
+        if nz_idx.size > 0:
+            nz_counts = flat_counts[nz_idx]
+            total_jumps = int(np.sum(nz_counts))
+            indiv = _sample_truncated_negative_normal(rng, mu_j, sigma_j, total_jumps)
+            offsets = np.concatenate(([0], np.cumsum(nz_counts[:-1], dtype=np.intp)))
+            jump_totals.ravel()[nz_idx] = np.add.reduceat(indiv, offsets)
+    else:
+        jump_totals = rng.normal(
+            loc=mu_j * jump_counts,
+            scale=sigma_j * np.sqrt(jump_counts),
+        )
+
     garch_dict = params.get("garch")
     use_garch = False
     if config.enable_garch_volatility and isinstance(garch_dict, dict):
@@ -218,33 +235,21 @@ def simulate_merton_jump_diffusion(
         daily_var = np.full(n_sims, current_daily_var, dtype=np.float64)
         diffusion = np.empty((n_steps, n_sims), dtype=np.float64)
         steps_per_day = float(config.steps_per_day)
+        jump_daily_mean = (lam / 365.0) * mu_j
+        jump_daily_var = (lam / 365.0) * (mu_j ** 2 + sigma_j ** 2)
         for day_idx in range(config.horizon_days):
             s0 = day_idx * config.steps_per_day
             s1 = (day_idx + 1) * config.steps_per_day
-            step_sigma = np.sqrt(daily_var / steps_per_day)
+            # Subtract jump second moment v_J from conditional GARCH variance (ARJI-GARCH)
+            diff_daily_var = np.maximum(daily_var - jump_daily_var, 1e-12)
+            step_sigma = np.sqrt(diff_daily_var / steps_per_day)
             day_diff = z[s0:s1, :] * step_sigma[None, :]
             diffusion[s0:s1, :] = day_diff
-            day_eps = np.sum(day_diff, axis=0)
+            day_jump = np.sum(jump_totals[s0:s1, :], axis=0)
+            day_eps = np.sum(day_diff, axis=0) + (day_jump - jump_daily_mean)
             daily_var = np.maximum(omega + alpha * (day_eps ** 2) + beta * daily_var, 1e-12)
     else:
         diffusion = sigma * np.sqrt(dt) * z
-
-    jump_counts = rng.poisson(lam * dt, size=(n_steps, n_sims))
-    if config.use_truncated_downside_jumps:
-        jump_totals = np.zeros((n_steps, n_sims), dtype=np.float64)
-        flat_counts = jump_counts.ravel()
-        nz_idx = np.flatnonzero(flat_counts > 0)
-        if nz_idx.size > 0:
-            nz_counts = flat_counts[nz_idx]
-            total_jumps = int(np.sum(nz_counts))
-            indiv = _sample_truncated_negative_normal(rng, mu_j, sigma_j, total_jumps)
-            offsets = np.concatenate(([0], np.cumsum(nz_counts[:-1], dtype=np.intp)))
-            jump_totals.ravel()[nz_idx] = np.add.reduceat(indiv, offsets)
-    else:
-        jump_totals = rng.normal(
-            loc=mu_j * jump_counts,
-            scale=sigma_j * np.sqrt(jump_counts),
-        )
 
     # mu is calibrated as the mean log return of non-jump observations.
     # Therefore it is already a log-drift: do not subtract 0.5*sigma^2 again,
