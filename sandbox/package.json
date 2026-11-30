@@ -5,6 +5,7 @@
   "description": "Hardhat Ethereum Mainnet Fork sandbox for closed-loop validation of Python Lending Risk Engine parameters against live Uniswap V3 liquidity & Chainlink oracle.",
   "scripts": {
     "compile": "hardhat compile",
+    "test": "hardhat test",
     "validate": "hardhat run scripts/validate_on_fork.js",
     "remix-setup": "hardhat run scripts/setup_remix_demo.js --network localhost",
     "remix-crash": "hardhat run scripts/crash_remix_pool.js --network localhost"

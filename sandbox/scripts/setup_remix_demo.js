@@ -13,7 +13,8 @@ async function main() {
   console.log(`  - Account #4 (Over Borr) : ${s.unsafeBorrower} (Dang vay $${s.unsafeConfig.debtUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })})`);
   console.log("-------------------------------------------------------------------------");
   console.log(`Account #0 (Owner)         : ${s.owner}`);
-  console.log(`Account #1 (Manual Test)   : ${s.manualBorrower} (5,000 WETH san sang test Vault A)`);
+  console.log(`Account #1 (Manual Test)   : ${s.manualBorrower} (${s.manualTest.wethAmountEth.toLocaleString()} WETH san sang test Vault A)`);
+  console.log(`  - Input vuot tran Vault A: wethAmount=${s.manualTest.wethAmountEth}000000000000000000 · borrowUsdc6=${s.manualTest.borrowUsd}000000`);
   console.log(`Account #2 (Liquidator)    : ${s.liquidator} (Dung vi nay de bam liquidate)`);
   console.log(`Gia khoi diem (Mainnet)    : Oracle $${s.initialOracleUsd.toFixed(2)} · Uniswap V3 $${s.initialUniSpotUsd.toFixed(2)}`);
   console.log("=========================================================================");

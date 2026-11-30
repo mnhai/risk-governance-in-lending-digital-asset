@@ -60,9 +60,9 @@ def run_diagnostics():
         print(f"   [OK] Chainlink Oracle ETH/USD: ${oracle['oracle_price']:,.2f}")
         print(f"   [OK] Oracle age: {oracle['oracle_age_seconds']} giây")
         dex = fetch_uniswap_liquidity(oracle["oracle_price"])
-        print(f"   [OK] Uniswap V3 TVL proxy: ${dex['liquidity_usd']:,.2f}")
+        print(f"   [OK] Uniswap V3 Pool Spot: ${dex['pool_spot_usd']:,.2f} | TVL proxy: ${dex['liquidity_usd']:,.2f}")
         try:
-            q10 = quote_uniswap_v3_slippage(10.0, oracle["oracle_price"])
+            q10 = quote_uniswap_v3_slippage(10.0, dex["pool_spot_usd"])
             print(f"   [OK] Uniswap V3 QuoterV2 (bán 10 ETH): slippage {q10['slippage']:.4%} (ticks={q10['ticks_crossed']})")
         except Exception as qe:
             print(f"   [CẢNH BÁO QUOTERV2] {type(qe).__name__}: {qe}")

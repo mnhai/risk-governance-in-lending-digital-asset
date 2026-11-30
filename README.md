@@ -1,97 +1,79 @@
-# Crypto-Collateralized Lending Risk Model — V2.1
+# Aether — Crypto-Collateralized Lending Risk Engine (V4)
 
-Mô hình đánh giá rủi ro cho vay thế chấp ETH, đối chiếu theo hướng **Collateral Factor + Monte Carlo + Agent-Based Liquidation + dữ liệu on-chain**.
+Mô hình định lượng và kiểm chứng vòng kín EVM để xác định **Optimal LTV**, cấu hình thanh lý tối ưu `(LT*, LB*)` và **Max Debt Ceiling\*** cho giao thức cho vay thế chấp **ETH**, nợ **FLEX** (định danh **USD**) trên khung thời gian **7 ngày** (`24` bước/ngày, `10,000` kịch bản Monte Carlo CRN).
 
-## Cấu trúc
+---
 
-- `data_engine.py`: giá ETH/USDT realtime và nến ngày Binance; hiệu chỉnh downside-jump diffusion.
-- `simulation.py`: sinh các đường giá Monte Carlo theo Merton-style downside-jump diffusion trong log-price.
-- `onchain_engine.py`: Chainlink ETH/USD và trạng thái pool ETH/USDC Uniswap V3 qua Alchemy.
-- `agent_engine.py`: borrower agents không đồng nhất, protocol monitoring và liquidator execution rule; thanh lý của nhiều vị thế cùng tác động lên thanh khoản dùng chung.
-- `main.py`: quét LTV, đo P(Liquidation), P(Bad Debt), Expected Loss, VaR99, CVaR99 và chọn LTV khả thi cao nhất.
-- `app.py`: dashboard Streamlit.
-- `config.py`: tất cả tham số cấu hình và giả định chính.
+## 1. Kiến trúc tổng thể (V4 + EVM Mainnet Fork Sandbox)
 
-## Cài đặt và chạy trên macOS
+### A. Python Quantitative Risk Engine & Aether Risk Terminal (`Streamlit`)
+- `config.py`: `ModelConfig` và `.validate()` — quản lý tham số mô phỏng, quần thể borrower **30 ví Pareto** (`alpha = 1.8`, chuẩn hóa trung bình `1 ETH * scale`, hỗ trợ tùy chọn `lognormal`), cơ chế `Dynamic Close Factor` kiểu Aave V3 (`HF < 0.95 -> 100%`), `Greedy Sequential Liquidation`, `liquidation_gas_cost_usd`, `Endogenous LP Haircut`, và 4 giới hạn quản trị rủi ro.
+- `data_engine.py`: Thu thập giá ETH/USDT realtime và **3 năm nến ngày Binance** (loại bỏ nến ngày chưa đóng), hiệu chỉnh **Merton asymmetric downside-jump diffusion** (`3*sigma` left-tail) và **ARJI-GARCH(1,1)** thuần NumPy (`alpha + beta <= 0.994`).
+- `simulation.py`: Sinh quỹ đạo giá theo **ARJI-GARCH(1,1)** + **Truncated Negative Normal jumps** (Acklam 2003 inverse CDF + Robert 1995 rejection sampler) bảo toàn chính xác kỳ vọng $\mu_j$ và phương sai cắt cụt $\operatorname{Var}(X \mid X \le 0)$ trong điều kiện ngày.
+- `onchain_engine.py`: Đọc **Chainlink ETH/USD** (`0x5f4eC3Df...`, median & P90 round-update delay proxy), trạng thái pool **Uniswap V3 ETH/USDC `0.30%`** (`0x8ad5...`, giải mã `pool_spot_usd` trực tiếp từ `slot0.sqrtPriceX96`), và trích xuất đường cong trượt giá đa bậc từ **Uniswap V3 `QuoterV2`** (`0x61fFE014...`) qua 10 mức lệnh `(10..50,000 ETH)` kèm fallback TVL proxy.
+- `agent_engine.py`: Mô phỏng tương tác borrower không đồng nhất (30 ví Pareto), oracle lag nội suy trong log-price space, liquidator tham lam theo lợi nhuận biên giảm dần (`marginal_proceeds - repay - gas > 0`), và phân rã `Bad Debt = Realized Shortfall + Closeout Shortfall`.
+- `main.py`: Tìm **Max Debt Ceiling\*** qua log-space binary search, tối ưu phân cấp 2 bước `(LTV, LT*, LB*, Max Debt Ceiling*)`, kiểm định **Wilson CI95 upper bound**, **Bootstrap CI95** cho `CVaR99/InitialDebt`, và phân tích độ nhạy đa chiều.
+- `app.py`: Dashboard **Aether Risk Terminal** gồm **5 tabs**:
+  1. `📈 Đường biên (LTV, Debt Ceiling*)` & bản đồ pha rủi ro 2D `(LTV × Debt Scale)`.
+  2. `📋 Điểm Vận Hành & Bảng Đường biên` + xuất CSV.
+  3. `🎯 Độ nhạy rủi ro` (quét đồng bộ & 4 quét độc lập *ceteris paribus*).
+  4. `📊 Bảng kết quả` (chuyển đổi Optimal Scale vs. Base Scale, Bootstrap CI95).
+  5. `🔌 Dữ liệu đầu vào` (Live Mainnet / Offline Demo Snapshot, Chainlink, GARCH, QuoterV2).
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
+### B. Hardhat Ethereum Mainnet Fork & Remix Sandbox (`sandbox/`)
+- `sandbox/contracts/FlexLendingVault.sol`: Hợp đồng cho vay đầy đủ vòng đời **`depositAndBorrow` – `repay` – `withdraw` – `liquidate` / `liquidateWithMinOut`**, tích hợp khóa `nonReentrant`, kiểm tra độ tươi Chainlink (`StaleOraclePrice`), sàn trượt giá neo theo Chainlink chống MEV sandwich (`maxSwapSlippageBps` / `minUsdcOut`), và thanh lý trực tiếp qua **Uniswap V3 `SwapRouter`** thật trên Mainnet Fork.
+- Xem hướng dẫn chi tiết cách chạy kiểm chứng tự động (`npm run validate`) và demo bấm nút trên Remix IDE tại **[sandbox/README.md](sandbox/README.md)**.
+
+---
+
+## 2. Cài đặt & Chạy nhanh
+
+### Yêu cầu môi trường (Python + Node.js)
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-cp .env.example .env
+copy .env.example .env
 ```
-
 Điền Ethereum Mainnet RPC URL vào `.env`:
-
 ```text
 ALCHEMY_URL=https://eth-mainnet.g.alchemy.com/v2/your-api-key
 ```
 
-Chạy kiểm thử kỹ thuật offline (không gọi Binance/Alchemy):
-
-```bash
-python -m unittest -v test_model.py
-```
-
-Chạy mô hình:
-
-```bash
-python main.py
-```
-
-Chạy dashboard:
-
-```bash
+### Chạy Dashboard Streamlit & Script Python
+```powershell
+# Chạy giao diện Aether Risk Terminal
 streamlit run app.py
+
+# Hoặc chạy pipeline CLI / stress test CP4
+python -X utf8 main.py
+python -X utf8 stress_test_cp4.py
 ```
 
-## Những thay đổi quan trọng ở V2.0
+### Chạy Kiểm thử Đơn vị (Python & Hardhat Mainnet Fork)
+```powershell
+# 1. Toàn bộ unit tests Python (offline, không cần RPC/API)
+pytest -q
 
-1. Loại bỏ nến ngày Binance chưa đóng khỏi dữ liệu hiệu chỉnh.
-2. Hiệu chỉnh drift trên các ngày không được phân loại là downside jump; mô phỏng compound Poisson jump đúng với trường hợp một bước có nhiều cú nhảy.
-3. Định nghĩa `mu` nhất quán là log-drift của các quan sát không có downside jump; không trừ thêm `0.5*sigma^2` hoặc jump compensator lần thứ hai.
-4. Quy đổi oracle delay từ giờ sang bước thời gian và nội suy log-price cho độ trễ không nguyên bước; anchor giá Oracle ban đầu theo Chainlink.
-5. Mô phỏng một danh mục borrower agents có quy mô tài sản và utilization khác nhau; thanh khoản bán ra được cộng gộp theo từng bước.
-6. Liquidator chỉ thực thi khi proceeds sau slippage đủ bù khoản hoàn trả và execution cost đã cấu hình.
-7. Tính VaR99 và CVaR99 theo đúng khối lượng tail 1% của phân phối thực nghiệm.
-8. Đổi cách diễn giải Uniswap pool-balance TVL thành **proxy thanh khoản**, không tuyên bố đó là executable depth.
-9. API key chỉ được đọc lúc cần kết nối; thiếu `.env` không còn làm lỗi import `main.py` ngay từ đầu.
+# 2. Kiểm chứng vòng kín trên Hardhat Mainnet Fork
+python -X utf8 sandbox/export_engine_params.py
+cd sandbox
+npm install
+npm run compile
+npx hardhat test
+npm run validate
+```
 
-## Bổ sung ở V2.1
+---
 
-1. Bổ sung khoảng tin cậy Wilson 95% cho `P(HF Breach)`, `P(Liquidation)` và `P(Bad Debt)` để thể hiện sai số lấy mẫu Monte Carlo. Khoảng này không bao gồm bất định tham số hoặc sai lệch mô hình.
-2. `Expected Slippage Cost` hiện bao gồm slippage từ thanh lý trong kỳ và slippage theo giả định bán thu hồi tài sản còn lại tại cuối kỳ.
-3. Bổ sung kiểm tra hợp lệ cho các tham số borrower, oracle, slippage và ngưỡng rủi ro.
-4. Bổ sung unit test cho khoảng tin cậy Wilson và chi phí slippage của horizon closeout.
+## 3. Các giả định nghiên cứu cần công khai
 
-## Bổ sung ở V2.2 (Checkpoint 1 — thuật toán tối ưu LTV)
+- **Nguồn giá & Oracle:** ETH/USDT Binance làm đại diện spot; độ trễ Chainlink dùng phân vị P90 chu kỳ cập nhật lịch sử gần nhất (historical proxy).
+- **Thanh khoản đơn pool:** `QuoterV2` đo độ sâu thực thi trên pool Uniswap V3 ETH/USDC `0.30%` (`0x8ad5...`) — đóng vai trò cận dưới thanh khoản bảo thủ so với bộ định tuyến đa pool/CEX.
+- **Hành vi Borrower & Liquidator:** 30 borrower phân phối Pareto (`alpha = 1.8`), thụ động trong kỳ 7 ngày (không nạp thêm tài sản); liquidator trong ABM Python tự bỏ vốn chịu trượt giá và gas, trong khi `FlexLendingVault.sol` mô hình hóa cơ chế *Protocol-Owned Closeout* để đo trực tiếp `realizedSlippageBps` và `Bad Debt` trên AMM thật.
+- **Ngưỡng quản trị rủi ro (Study Assumptions):** `P(HF Breach) <= 10%`, `P(Liquidation) <= 10%`, `P(Bad Debt) <= 1%` (đều kiểm định theo cận trên Wilson CI95), và `CVaR99 / Initial Debt <= 2%`.
 
-1. Thêm giới hạn `max_liquidation_probability` và `max_hf_breach_probability` (đều là **giả định quản trị rủi ro**, xem `config.py`). Trước đây chỉ có Bad Debt và CVaR nên mô hình chọn LTV chạm biên lưới dù xác suất thanh lý rất cao.
-2. Điều kiện khả thi dùng **cận trên Wilson CI95** của các xác suất thay vì ước lượng điểm (`use_ci_upper_bound`).
-3. Optimal LTV = LTV lớn nhất thỏa đồng thời mọi giới hạn; nếu không có mức nào, trả `None` / `NO_FEASIBLE_LTV`.
-4. Đầu ra có bảng quyết định (LTV được chọn + LTV kế tiếp bị loại và lý do), cảnh báo biên lưới, cảnh báo không đơn điệu, và bảng độ nhạy của Optimal LTV theo ngưỡng thanh lý.
-5. Sửa `risk_engine.simulate_dynamic_lending_position` (lỗi `n_sims` với config mặc định).
+## 4. Bảo mật
 
-## Bổ sung ở V2.3 (Checkpoint 2 — rà soát agent_engine)
-
-1. Phân rã Bad Debt thành **tổn thất thực tế từ thanh lý** (collateral đã bị tịch thu hết, nợ còn dư) và **thiếu hụt chỉ do giả định đóng vị thế cuối kỳ**. Không thay đổi con số cũ; chỉ thêm cột chẩn đoán.
-2. Thêm `Peak Liquidation Slippage` để biết kênh thanh khoản dùng chung có thực sự hoạt động ở quy mô danh mục hiện tại hay không (mặc định: không).
-3. Ghi rõ trong docstring/spec định nghĩa từng chỉ số và hai xấp xỉ đã biết (chọn liquidator một lượt, slippage do liquidator chịu).
-4. Thêm test bất biến: Liquidation ⊆ HF Breach, tập HF Breach lồng nhau theo LTV, Bad Debt = Realized + Closeout, CVaR ≥ VaR, CI chứa ước lượng điểm; đã kiểm tra bằng mutation test.
-
-## Các giả định cần công khai trong tiểu luận
-
-- ETH/USDT trên Binance được xem là đại diện gần đúng cho ETH/USD; chênh lệch với Chainlink được ghi nhận ở đầu vào.
-- Downside jumps được nhận diện bằng ngưỡng 3 độ lệch chuẩn. Đây là quy tắc phân loại, không phải nhãn sự kiện thị trường được xác minh độc lập.
-- Borrower collateral size được sinh theo phân phối lognormal và chuẩn hóa trung bình 1 ETH; utilization nằm trong khoảng cấu hình.
-- Borrowers không tự nạp thêm tài sản hoặc trả nợ chủ động trong kỳ mô phỏng.
-- Liquidator ra quyết định theo lợi nhuận bán tài sản sau slippage; chi phí gas mặc định 0 USD và cần được hiệu chỉnh nếu đưa vào kết luận thực nghiệm.
-- Mọi lệnh thanh lý của các borrower agents trong cùng bước thời gian cùng chịu một mức slippage theo tổng notional. Đây là mô hình hóa đơn giản hóa tác động thị trường.
-- Slippage dùng hàm lũy thừa trên TVL proxy; chưa phải quote thực thi hoặc tick-by-tick simulation của Uniswap V3.
-- APR được kiểm tra theo các kịch bản 0%, 5%, 10%, 20% trong `borrow_apr_scenarios`. Đây là kịch bản minh họa để phân tích độ nhạy, không phải lãi suất thị trường đã được xác minh; cần thay bằng các mức APR phù hợp với giao thức hoặc phạm vi nghiên cứu.
-- Ngưỡng Bad Debt 1%, CVaR99/Initial Debt 2%, P(Liquidation) 10%, P(HF Breach) 10%, liquidation threshold 85%, bonus 5%, close factor 50% là tham số cấu hình/giả định của nghiên cứu, không phải mặc nhiên là cấu hình hiện hành của mọi giao thức lending.
-
-## Bảo mật
-
-Không chia sẻ hoặc commit `.env`. Chỉ chia sẻ `.env.example`. Nếu API key từng được gửi trong file ZIP hoặc đưa lên nơi công khai, hãy revoke/rotate key đó tại Alchemy.
+Không chia sẻ hoặc commit `.env`. Chỉ dùng `.env.example` làm mẫu cấu hình.

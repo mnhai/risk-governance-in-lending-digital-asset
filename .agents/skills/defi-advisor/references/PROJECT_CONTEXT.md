@@ -4,23 +4,23 @@
 Find the **Optimal LTV** and liquidity-anchored **Max Debt Ceiling\*** across a configurable LTV grid (`50%–82%`, `1%` step) with endogenous `(LT*, LB*)` selection for an ETH-collateralized DeFi lending protocol (Collateral = `ETH`, Debt = `FLEX` stablecoin, Numeraire = `USD`) over a **7-day horizon** (`24` hourly steps/day, `10,000` Common Random Numbers Monte Carlo paths).
 
 ## Codebase Map (`d:\BTL Blockchain`)
-- `config.py`: `ModelConfig` dataclass + `.validate()`. Holds market simulation, borrower population, FLEX price mode (`pegged` / `scenario`), protocol rules (including Aave V3 HF-based Dynamic Close Factor, structural bounds `min_lt_ltv_buffer=0.03`, `max_lt_lb_product=0.98`), oracle delay, Uniswap V3 TVL proxy, opt-in `Liquidity Haircut` (`liquidity_haircut_pct=0.0`, `liquidity_haircut_trigger_pct=0.15`, `liquidity_haircut_recovery_steps=0`), 4 risk-governance limits, and V4 quantitative engine defaults (`use_truncated_downside_jumps=True`, `enable_garch_volatility=True`, `use_uniswap_v3_quoter=True`, `slippage_curve_notional_usd`, `slippage_curve_rates`).
+- `config.py`: `ModelConfig` dataclass + `.validate()`. Holds market simulation, borrower population (`n_borrower_agents=30`, `borrower_distribution="pareto"`, `borrower_pareto_alpha=1.8`), FLEX price mode (`pegged` / `scenario`), protocol rules (including Aave V3 HF-based Dynamic Close Factor, structural bounds `min_lt_ltv_buffer=0.03`, `max_lt_lb_product=0.98`, static `liquidation_gas_cost_usd`, `enable_greedy_liquidation=True`), oracle delay, Uniswap V3 TVL proxy, opt-in `Liquidity Haircut` (`liquidity_haircut_pct=0.0`, `liquidity_haircut_trigger_pct=0.15`, `liquidity_haircut_recovery_steps=0`), 4 risk-governance limits, and V4 quantitative engine defaults (`use_truncated_downside_jumps=True`, `enable_garch_volatility=True`, `use_uniswap_v3_quoter=True`, `slippage_curve_notional_usd`, `slippage_curve_rates`).
 - `data_engine.py`:
   - `fetch_realtime_price` & `fetch_historical_data`: Binance ETH/USDT spot and **3-year daily candles** (`days=1095`, excluding the still-open daily candle).
   - `fit_garch_11`: Pure-NumPy stationary GARCH(1,1) calibration via vectorized Gaussian QMLE (Stage 1 variance-targeted 2D grid + Stage 2 multi-resolution 3D refinement, enforcing `alpha + beta <= 0.994`).
   - `calibrate_merton_parameters`: Calibrates asymmetric downside-jump diffusion (`3*sigma` left-tail threshold, non-jump diffusion drift/volatility) and attaches `"garch"` parameters.
 - `simulation.py`: `simulate_merton_jump_diffusion()`:
-  - Pure-NumPy/math Acklam (2003) inverse normal CDF (`_norm_ppf_array`), Laplace continued-fraction root-finding (`_calibrate_truncated_normal_loc`), and Robert (1995) deep-tail rejection sampler (`_sample_truncated_negative_normal`) for mean-preserving strictly negative jumps (`use_truncated_downside_jumps`).
-  - Daily GARCH(1,1) conditional variance evolution across intraday steps (`enable_garch_volatility`).
+  - Pure-NumPy/math Acklam (2003) inverse normal CDF (`_norm_ppf_array`), Laplace continued-fraction root-finding (`_calibrate_truncated_normal_loc`), exact truncated negative-normal variance (`_truncated_neg_normal_var`), and Robert (1995) deep-tail rejection sampler (`_sample_truncated_negative_normal`) for mean-preserving strictly negative jumps (`use_truncated_downside_jumps`).
+  - Daily GARCH(1,1) conditional variance evolution across intraday steps (`enable_garch_volatility`) subtracting exact truncated jump variance.
   - Preserves exact legacy RNG stream when both V4 flags are `False`.
 - `onchain_engine.py`:
   - `fetch_chainlink_oracle_data`: Chainlink ETH/USD (`0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419`) latest price, age, and median/P90 historical round-update intervals.
-  - `fetch_uniswap_liquidity`: Uniswap V3 ETH/USDC (`0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8`) pool-balance TVL proxy.
-  - `quote_uniswap_v3_slippage` & `build_uniswap_v3_slippage_curve`: Queries Uniswap V3 `QuoterV2` (`0x61fFE014bA17989E743c5F6cB21bF9697530B21e`) across `(10, 50, 200, 500, 1000, 2500, 5000, 10000, 25000, 50000)` ETH with monotonic enforcement and graceful fallback to the power-law TVL proxy.
+  - `fetch_uniswap_liquidity` & `decode_uniswap_v3_pool_spot_usd`: Uniswap V3 ETH/USDC (`0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8`) pool-balance TVL proxy and decoded `pool_spot_usd` from `slot0.sqrtPriceX96`.
+  - `quote_uniswap_v3_slippage` & `build_uniswap_v3_slippage_curve`: Queries Uniswap V3 `QuoterV2` (`0x61fFE014bA17989E743c5F6cB21bF9697530B21e`) using `pool_spot_usd` across `(10, 50, 200, 500, 1000, 2500, 5000, 10000, 25000, 50000)` ETH with monotonic enforcement and graceful fallback to the power-law TVL proxy.
 - `agent_engine.py`: `simulate_agent_based_portfolio()`:
-  - Heterogeneous borrower population (`generate_borrower_population`, `scale_borrower_population`, 10 agents, lognormal sizes, `80%–100%` utilization).
+  - Heterogeneous borrower population (`generate_borrower_population`, `scale_borrower_population`, 30 agents default with shifted Pareto `alpha=1.8` or optional lognormal, `80%–100%` utilization).
   - Exact pre-breach path screening.
-  - Lagged Chainlink oracle in log-price space, profit-gated liquidators (`proceeds_after_slippage - repay - gas > 0`), optional Dynamic Close Factor (100% CF when `HF < hf_full_liquidation_threshold`), opt-in Endogenous Liquidity Crunch (`liquidity_haircut_pct` applied compatibly to both `QuoterV2` curves via effective notional scaling and the TVL proxy), and `QuoterV2` piecewise-linear slippage interpolation (`_estimate_slippage_array`).
+  - Lagged Chainlink oracle in log-price space, profit-gated greedy sequential liquidators (`marginal_proceeds - repay - gas > 0`), optional Dynamic Close Factor (100% CF when `HF < hf_full_liquidation_threshold`), opt-in Endogenous Liquidity Crunch (`liquidity_haircut_pct` applied compatibly to both `QuoterV2` curves via effective notional scaling and the TVL proxy), and `QuoterV2` piecewise-linear slippage interpolation (`_estimate_slippage_array`).
   - Terminal loss decomposition: `Bad Debt = Realized Shortfall + Closeout Shortfall`, with closeout further decomposed into `Unhealthy_Closeout_Shortfall_Scenarios` (`terminal_hf < 1.0`) + `Healthy_Closeout_Shortfall_Scenarios` (`terminal_hf >= 1.0`).
 - `main.py`:
   - Vectorized `_bootstrap_cvar_ratio_ci` (sparse-mixture + chunked dense paths, 500 resamples) and Wilson CI95 intervals.
@@ -37,7 +37,9 @@ Find the **Optimal LTV** and liquidity-anchored **Max Debt Ceiling\*** across a 
 - `test_connection.py`: Diagnostic utility for `.env`, Alchemy/fallback RPC, Chainlink, Uniswap V3 pool, `QuoterV2`, and Binance API mirrors.
 - `stress_test_cp4.py`: Standalone CP4 terminal stress-test suite (Market Crash, Liquidity Drain + Gas, APR × Limit matrix).
 - `HD_Setup.md`: Windows & macOS setup guide.
-- `test_model.py`: 60 unit tests covering V2 baseline, Asset Architecture ETH/FLEX/USD, Liquidation Mechanics, Sensitivity, and Endogenous Liquidity Crunch (`F1–F6`).
+- `test_model.py`: 70 unit tests covering V2 baseline, Asset Architecture ETH/FLEX/USD, Liquidation Mechanics, Sensitivity, Endogenous Liquidity Crunch (`F1–F8`), and Greedy Liquidation.
+- `test_v4_upgrades.py`: 11 independent V4 tests covering `pool_spot_usd`, truncated ARJI-GARCH variance, 30-agent Pareto, and E2E pipeline smoke test.
+- `sandbox/`: Hardhat Ethereum Mainnet Fork & Remix IDE sandbox (`contracts/FlexLendingVault.sol` with `depositAndBorrow`/`repay`/`withdraw`/`liquidate`/`liquidateWithMinOut`, `test/FlexLendingVault.test.js` with 5 fork tests, `export_engine_params.py`, `scripts/validate_on_fork.js`, and Remix scripts).
 
 ## 4 Simultaneous Feasibility Limits (Risk Appetite Assumptions)
 1. `P(HF Breach) <= 10%` (Wilson CI95 upper bound) — liquidator-independent distress check (prevents high-gas loophole).

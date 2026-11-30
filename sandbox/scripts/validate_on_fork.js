@@ -106,12 +106,12 @@ async function crashUniswapPool(vault, whaleSigner, targetDropFrac) {
   await (await weth.approve(SWAP_ROUTER_ADDR, ethers.MaxUint256)).wait();
 
   let totalSoldEth = 0;
-  for (let step = 0; step < 8; step++) {
+  for (let step = 0; step < 16; step++) {
     const curSpot8 = await vault.getUniswapSpotPriceUsd8();
     if (curSpot8 <= targetSpot8) break;
     const remainingFrac = Number(curSpot8 - targetSpot8) / Number(curSpot8);
-    // Sell ETH calibrated to pool depth (~2,000-8,000 ETH per chunk)
-    const chunkEth = Math.min(8000, Math.max(400, Math.round(remainingFrac * 35000)));
+    // Sell ETH calibrated to pool depth (~150-3,000 ETH per chunk) to converge without overshooting
+    const chunkEth = Math.min(3000, Math.max(150, Math.round(remainingFrac * 22000)));
     const amountIn = ethers.parseEther(String(chunkEth));
     const latestBlock = await ethers.provider.getBlock("latest");
     await (
@@ -166,14 +166,17 @@ async function runScenario({
   const oracle8 = await vault.getOraclePriceUsd8();
   const oracleUsd = Number(oracle8) / 1e8;
   const totalTargetDebtUsd = debtCeilingUsd * targetPortfolioUtilization;
-  const weights = [0.35, 0.25, 0.20, 0.12, 0.08];
+  // Heterogeneous utilization matching Python [0.80, 1.00] distribution (identical across Scenario A & B)
+  const weights = [0.06, 0.09, 0.18, 0.27, 0.40];
+  const utilizations = [0.99, 0.93, 0.88, 0.84, 0.82];
 
   let initialDebtTotal6 = 0n;
   for (let i = 0; i < borrowers.length; i++) {
     const b = borrowers[i];
     const debtUsd = totalTargetDebtUsd * weights[i];
     const debt6 = BigInt(Math.floor(debtUsd * 1e6));
-    const collEth = (debtUsd / (ltv * oracleUsd)) * 1.005; // slight rounding margin
+    const effectiveLtv = ltv * utilizations[i];
+    const collEth = (debtUsd / (effectiveLtv * oracleUsd)) * 1.002; // slight rounding margin
     const wethWei = await fundWeth(b, collEth);
     await (await weth.connect(b).approve(await vault.getAddress(), wethWei)).wait();
     await (await vault.connect(b).depositAndBorrow(wethWei, debt6)).wait();
@@ -277,8 +280,9 @@ async function main() {
   await vault.waitForDeployment();
   const vaultAddr = await vault.getAddress();
 
-  // Fund vault with 50M USDC test liquidity for borrower loans
-  await setUsdcBalance(usdc, vaultAddr, 50_000_000n * 1_000_000n);
+  // Fund vault with ample USDC test liquidity for both Scenario A and 2.2x over-ceiling Scenario B
+  const testVaultUsdc = BigInt(Math.max(200_000_000, Math.ceil(baseCeiling * 3.0))) * 1_000_000n;
+  await setUsdcBalance(usdc, vaultAddr, testVaultUsdc);
 
   const liveOracleUsd = Number(await vault.getOraclePriceUsd8()) / 1e8;
   const liveUniSpotUsd = Number(await vault.getUniswapSpotPriceUsd8()) / 1e8;

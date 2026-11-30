@@ -2,9 +2,9 @@
 
 Borrower agents hold heterogeneous ETH collateral sizes and use different
 fractions of the protocol's maximum LTV. A protocol monitor evaluates each
-position using a lagged Chainlink-style oracle. Liquidator agents execute only
-when collateral-sale proceeds after the shared pool-impact estimate cover the
-repayment and configured execution cost.
+position using a lagged Chainlink-style oracle. Liquidator agents execute
+greedily in descending marginal-profit order against shared DEX pool depth and
+configured gas costs, executing only profitable marginal trades.
 """
 
 import math
@@ -17,13 +17,21 @@ from config import ModelConfig
 def generate_borrower_population(config: ModelConfig) -> dict:
     """Generate one reproducible heterogeneous borrower population.
 
-    Sizes are lognormal with mean normalized to 1 ETH. Utilization is sampled
+    Sizes follow shifted Pareto (default, whale-heavy DeFi distribution) or
+    lognormal with mean normalized to 1 ETH * scale. Utilization is sampled
     uniformly within the configured interval. Profiles stay fixed across LTV
     candidates so candidate comparisons use common agents.
     """
     rng = np.random.default_rng(config.seed + 1)
-    sigma = float(config.borrower_size_sigma)
-    raw_sizes = rng.lognormal(mean=-0.5 * sigma**2, sigma=sigma, size=config.n_borrower_agents)
+    dist_mode = getattr(config, "borrower_distribution", "pareto")
+    if dist_mode == "pareto":
+        alpha = float(getattr(config, "borrower_pareto_alpha", 1.8))
+        raw_sizes = rng.pareto(alpha, size=config.n_borrower_agents) + 0.15
+    elif dist_mode == "lognormal":
+        sigma = float(config.borrower_size_sigma)
+        raw_sizes = rng.lognormal(mean=-0.5 * sigma**2, sigma=sigma, size=config.n_borrower_agents)
+    else:
+        raise ValueError("borrower_distribution phải là 'pareto' hoặc 'lognormal'.")
     scale = float(getattr(config, "borrower_collateral_scale", 1.0))
     collateral_eth = (raw_sizes / np.mean(raw_sizes)) * scale
     utilization = rng.uniform(
@@ -269,6 +277,10 @@ def simulate_agent_based_portfolio(
         effective_liquidity_by_step = None
         effective_liquidity_history = [float(config.dex_liquidity_usd)] * n_rows
 
+    gas_cost_usd = float(config.liquidation_gas_cost_usd)
+    gas_cost_total = np.zeros(n_sims, dtype=float)
+    partial_batch_steps = 0
+
     # Exact pre-breach screening invariant:
     # Paths where no borrower ever breaches HF < 1.0 cannot trigger liquidations,
     # so collateral, debt, and min_hf remain exact without stepping through steps.
@@ -302,6 +314,7 @@ def simulate_agent_based_portfolio(
         a_full_liq_events = np.zeros((n_agents, active_idx.size), dtype=np.int32)
         a_slip_cost = np.zeros(active_idx.size, dtype=float)
         a_peak_slip = np.zeros(active_idx.size, dtype=float)
+        a_gas_spent = np.zeros(active_idx.size, dtype=float)
 
         a_paths = paths[:, active_idx]
         a_oracle = oracle_prices[:, active_idx]
@@ -359,30 +372,86 @@ def simulate_agent_based_portfolio(
             repay_actual_flex = repay_actual_usd / np.maximum(flex_p[None, :], eps)
             sale_notional_usd = seize_amount_eth * market_price[None, :]
 
-            # Liquidator agents assess aggregate order against shared liquidity pool
+            # Liquidator agents assess order flow against shared pool depth & gas cost
             step_eff_liq = (
                 effective_liquidity_by_step[step_idx, active_idx]
                 if effective_liquidity_by_step is not None
                 else None
             )
-            preliminary_flow = np.sum(np.where(eligible, sale_notional_usd, 0.0), axis=0)
-            preliminary_slippage = _estimate_slippage_array(preliminary_flow, config, step_eff_liq)
-            preliminary_profit = (
-                sale_notional_usd * (1.0 - preliminary_slippage[None, :])
-                - repay_actual_usd
-                - config.liquidation_gas_cost_usd
-            )
-            candidates = eligible & (preliminary_profit > 0.0) & (repay_actual_usd > eps)
 
-            # Reprice the executable flow once and execute profitable liquidations
-            executable_flow = np.sum(np.where(candidates, sale_notional_usd, 0.0), axis=0)
-            step_slippage = _estimate_slippage_array(executable_flow, config, step_eff_liq)
-            final_profit = (
-                sale_notional_usd * (1.0 - step_slippage[None, :])
-                - repay_actual_usd
-                - config.liquidation_gas_cost_usd
-            )
-            execute = candidates & (final_profit > 0.0)
+            if config.enable_greedy_liquidation:
+                remaining = eligible & (repay_actual_usd > eps)
+                execute = np.zeros_like(eligible, dtype=bool)
+                cum_flow = np.zeros(active_idx.size, dtype=float)
+                cum_proceeds = np.zeros(active_idx.size, dtype=float)
+                step_slip_cost = np.zeros(active_idx.size, dtype=float)
+
+                for _ in range(n_agents):
+                    p_idx = np.flatnonzero(np.any(remaining, axis=0))
+                    if p_idx.size == 0:
+                        break
+                    rem_sub = remaining[:, p_idx]
+                    notional_sub = sale_notional_usd[:, p_idx]
+                    repay_sub = repay_actual_usd[:, p_idx]
+                    eff_liq_sub = step_eff_liq[None, p_idx] if step_eff_liq is not None else None
+
+                    cand_flow = cum_flow[None, p_idx] + notional_sub
+                    cand_slip = _estimate_slippage_array(cand_flow, config, eff_liq_sub)
+                    cand_total_proceeds = cand_flow * (1.0 - cand_slip)
+                    marginal_proceeds = np.maximum(cand_total_proceeds - cum_proceeds[None, p_idx], 0.0)
+                    marginal_profit = marginal_proceeds - repay_sub - gas_cost_usd
+                    masked_profit = np.where(rem_sub, marginal_profit, -np.inf)
+
+                    best_agent = np.argmax(masked_profit, axis=0)
+                    col_range = np.arange(p_idx.size, dtype=np.intp)
+                    best_profit = masked_profit[best_agent, col_range]
+                    take = best_profit > 0.0
+
+                    if np.any(~take):
+                        # No remaining agent is profitable at current cum_flow; more flow can only worsen slippage
+                        remaining[:, p_idx[~take]] = False
+                    if not np.any(take):
+                        break
+
+                    take_cols = np.flatnonzero(take)
+                    win_p = p_idx[take]
+                    win_a = best_agent[take]
+                    execute[win_a, win_p] = True
+                    remaining[win_a, win_p] = False
+
+                    win_notional = sale_notional_usd[win_a, win_p]
+                    win_proceeds = marginal_proceeds[win_a, take_cols]
+                    cum_flow[win_p] += win_notional
+                    cum_proceeds[win_p] += win_proceeds
+                    step_slip_cost[win_p] += np.maximum(win_notional - win_proceeds, 0.0)
+
+                executed_notional = cum_flow
+                step_slippage = _estimate_slippage_array(executed_notional, config, step_eff_liq)
+            else:
+                preliminary_flow = np.sum(np.where(eligible, sale_notional_usd, 0.0), axis=0)
+                preliminary_slippage = _estimate_slippage_array(preliminary_flow, config, step_eff_liq)
+                preliminary_profit = (
+                    sale_notional_usd * (1.0 - preliminary_slippage[None, :])
+                    - repay_actual_usd
+                    - gas_cost_usd
+                )
+                candidates = eligible & (preliminary_profit > 0.0) & (repay_actual_usd > eps)
+
+                # Reprice the executable flow once and execute profitable liquidations
+                executable_flow = np.sum(np.where(candidates, sale_notional_usd, 0.0), axis=0)
+                step_slippage = _estimate_slippage_array(executable_flow, config, step_eff_liq)
+                final_profit = (
+                    sale_notional_usd * (1.0 - step_slippage[None, :])
+                    - repay_actual_usd
+                    - gas_cost_usd
+                )
+                execute = candidates & (final_profit > 0.0)
+                executed_notional = np.sum(np.where(execute, sale_notional_usd, 0.0), axis=0)
+                step_slip_cost = executed_notional * step_slippage
+
+            elig_cnt = np.sum(eligible, axis=0)
+            exec_cnt = np.sum(execute, axis=0)
+            partial_batch_steps += int(np.sum((exec_cnt > 0) & (exec_cnt < elig_cnt)))
 
             # State C: Executed liquidations
             executed_seize_eth = np.where(execute, seize_amount_eth, 0.0)
@@ -393,10 +462,10 @@ def simulate_agent_based_portfolio(
             a_liq_events += execute.astype(np.int32)
             a_full_liq_events += (execute & use_full_cf).astype(np.int32)
 
-            executed_notional = np.sum(np.where(execute, sale_notional_usd, 0.0), axis=0)
-            a_slip_cost += executed_notional * step_slippage
+            a_gas_spent += exec_cnt.astype(float) * gas_cost_usd
+            a_slip_cost += step_slip_cost
             a_peak_slip = np.maximum(
-                a_peak_slip, np.where(np.any(execute, axis=0), step_slippage, 0.0)
+                a_peak_slip, np.where(exec_cnt > 0, step_slippage, 0.0)
             )
 
         collateral_eth[:, active_idx] = a_coll
@@ -406,6 +475,7 @@ def simulate_agent_based_portfolio(
         full_liquidation_events[:, active_idx] = a_full_liq_events
         slippage_cost[active_idx] = a_slip_cost
         peak_liquidation_slippage[active_idx] = a_peak_slip
+        gas_cost_total[active_idx] = a_gas_spent
 
     # ------------------------------------------------------------------
     # Terminal Closeout (Going-Concern: settle only distressed positions)
@@ -503,4 +573,8 @@ def simulate_agent_based_portfolio(
         "Effective_Liquidity_Final_USD": float(np.mean(effective_liquidity_usd)),
         "Effective_Liquidity_Scenarios": effective_liquidity_usd,
         "Effective_Liquidity_History": effective_liquidity_history,
+        # Greedy Liquidation & Gas Cost diagnostics
+        "Greedy_Liquidation_Active": bool(config.enable_greedy_liquidation),
+        "Partial_Batch_Liquidation_Steps": int(partial_batch_steps),
+        "Liquidation_Gas_Cost_Total_Scenarios": gas_cost_total,
     }

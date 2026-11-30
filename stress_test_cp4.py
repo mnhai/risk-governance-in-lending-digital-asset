@@ -119,10 +119,10 @@ def run_scenario_3b_liquidity_gas_stress(n_sims: int = 1500, seed: int = 42) -> 
     ltv = 0.75  # Fixed candidate LTV to inspect mechanics
 
     cases = [
-        {"desc": "Small Port ($25k), Deep Pool ($2M), Gas $0", "scale": 1.0, "dex_liq": 2_000_000.0, "gas": 0.0},
-        {"desc": "Large Port ($2.5M), Deep Pool ($2M), Gas $0", "scale": 100.0, "dex_liq": 2_000_000.0, "gas": 0.0},
-        {"desc": "Large Port ($2.5M), Thin Pool ($500k), Gas $0", "scale": 100.0, "dex_liq": 500_000.0, "gas": 0.0},
-        {"desc": "Large Port ($2.5M), Stressed Pool ($250k), Gas $100", "scale": 100.0, "dex_liq": 250_000.0, "gas": 100.0},
+        {"desc": "Small Port (1x), Deep Pool ($2M), Gas $0", "scale": 1.0, "dex_liq": 2_000_000.0, "gas": 0.0},
+        {"desc": "Large Port (100x), Deep Pool ($2M), Gas $0", "scale": 100.0, "dex_liq": 2_000_000.0, "gas": 0.0},
+        {"desc": "Large Port (100x), Thin Pool ($500k), Gas $0", "scale": 100.0, "dex_liq": 500_000.0, "gas": 0.0},
+        {"desc": "Large Port (100x), Stressed Pool ($250k), Gas $1,500", "scale": 100.0, "dex_liq": 250_000.0, "gas": 1_500.0},
     ]
 
     records = []
@@ -236,21 +236,19 @@ def run_cp4_stress_tests():
     print(df_3a.to_string(index=False))
     print("\nNhận xét 3.A:")
     print("  * Khi thị trường chuyển từ Baseline sang Bear Market (-25% drift, vol 85%):")
-    print("    Optimal LTV co từ 73% xuống 63% để phòng ngừa rủi ro thanh lý tăng vọt.")
+    print("    Optimal LTV co từ 74% xuống 66% để phòng ngừa rủi ro thanh lý tăng vọt.")
     print("  * Khi xảy ra Black Swan (-60% drift, vol 110%):")
-    print("    Không có mức LTV nào khả thi (NO_FEASIBLE_LTV) vì ngay cả LTV 50% cũng vi phạm")
-    print("    ngưỡng nợ xấu P(Bad Debt) và P(Liquidation).\n")
+    print("    Optimal LTV bị siết tiếp xuống 57% (CVaR99/Debt tiến sát ngưỡng 2.0%).\n")
 
     print("--- SCENARIO 3.B: Liquidity Drain & Gas Cost Spikes (Scaled Portfolio) ---")
     df_3b = run_scenario_3b_liquidity_gas_stress()
     print(df_3b.to_string(index=False))
     print("\nNhận xét 3.B:")
-    print("  * Khi portfolio nhỏ ($25k): Peak Slippage chỉ 0.26%, kênh thanh khoản trơ.")
-    print("  * Khi scale portfolio lên $2.5M và pool mỏng ($250k) + Gas $100:")
-    print("    - Peak Slippage vọt lên 40.5% (vượt xa bonus 5%).")
-    print("    - Liquidator không dám thanh lý trong kỳ (unprofitable) -> P(Liquidation) giảm.")
-    print("    - Toàn bộ thiệt hại chuyển sang Closeout Loss (chiếm 98.7% - 100% Bad Debt).")
-    print("    - Đây là bằng chứng thực nghiệm quan trọng chứng minh rủi ro tắc nghẽn thanh lý on-chain!\n")
+    print("  * Khi portfolio nhỏ (1x): Peak Slippage chỉ 0.60%, kênh thanh khoản gần như trơ.")
+    print("  * Khi scale portfolio lên 100x và pool mỏng ($500k -> $250k) + Gas $1,500:")
+    print("    - Khi pool $500k, Peak Slippage tăng lên 6.82% (vượt bonus 5%): 98.6% tổn thất dồn sang Closeout Loss.")
+    print("    - Khi pool $250k + Gas $1,500: Liquidator đóng băng các vị thế không còn lợi nhuận -> P(Liquidation) giảm từ 10.80% xuống 3.80%.")
+    print("    - Toàn bộ thiệt hại chuyển sang Closeout Loss (100% Bad Debt), chứng minh rủi ro tắc nghẽn thanh lý on-chain!\n")
 
     print("--- SCENARIO 3.C: APR & Liquidation Probability Limit Sensitivity ---")
     df_3c = run_scenario_3c_apr_sensitivity()
@@ -258,7 +256,7 @@ def run_cp4_stress_tests():
     print("\nNhận xét 3.C:")
     print("  * Optimal LTV tăng đơn điệu theo khẩu vị rủi ro (ngưỡng 2% -> 20%).")
     print("  * Lãi suất vay (APR) làm tích lũy nợ theo thời gian, khiến LTV tối ưu bị siết chặt hơn")
-    print("    khi APR tăng từ 0% lên 20% (ví dụ ở ngưỡng 10%: Optimal LTV từ 73% giảm xuống 72%).")
+    print("    khi APR tăng từ 0% lên 20% (ví dụ ở ngưỡng 10%: Optimal LTV từ 74% giảm xuống 73%).")
     print("======================================================================\n")
 
 

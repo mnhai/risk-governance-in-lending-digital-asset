@@ -619,6 +619,10 @@ def summarize_portfolio_simulation(
         "Borrower Liquidation Rate": float(agent_result.get("Borrower_Liquidation_Rate", 0.0)),
         "Borrower Bad Debt Rate": float(agent_result.get("Borrower_Bad_Debt_Rate", 0.0)),
         "Liquidity Crunch Rate": float(agent_result.get("Liquidity_Crunch_Scenario_Rate", 0.0)),
+        "Mean Liquidation Gas Cost USD": float(
+            np.mean(agent_result.get("Liquidation_Gas_Cost_Total_Scenarios", 0.0))
+        ),
+        "Partial Batch Liquidation Steps": int(agent_result.get("Partial_Batch_Liquidation_Steps", 0)),
     }
 
 
@@ -1454,9 +1458,10 @@ def get_offline_demo_snapshot() -> dict:
     """Return a deterministic Mainnet-calibrated offline demo market & on-chain snapshot."""
     spot_price = 2_650.0
     oracle_price = 2_648.50
+    demo_sqrt_price_x96 = int(round(math.sqrt((10 ** 12) / spot_price) * (1 << 96)))
     eth_sizes = (10.0, 50.0, 200.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 25000.0, 50000.0)
     notionals = tuple(float(sz * spot_price) for sz in eth_sizes)
-    demo_slippage = (0.0005, 0.0012, 0.0032, 0.0075, 0.0155, 0.0420, 0.0950, 0.2100, 0.3950, 0.5000)
+    demo_slippage = (0.0031, 0.0036, 0.0052, 0.0088, 0.0165, 0.0420, 0.0950, 0.2100, 0.3950, 0.5000)
     demo_ticks = (1, 2, 4, 8, 14, 29, 58, 118, 240, None)
     return {
         "is_offline_demo": True,
@@ -1481,8 +1486,9 @@ def get_offline_demo_snapshot() -> dict:
             "pool_address": "0x8ad599c3A0ff1De082011EFDDc58f1908eb6e6D8",
             "token0": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
             "token1": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
-            "sqrt_price_x96": 1541684210000000000000000000000000,
+            "sqrt_price_x96": demo_sqrt_price_x96,
             "tick": 197420,
+            "pool_spot_usd": float(spot_price),
             "active_liquidity": 18500000000000000000,
             "usdc_balance": 48_500_000.0,
             "weth_balance": 19_200.0,
@@ -1530,14 +1536,15 @@ def fetch_market_and_onchain_snapshot() -> dict:
     oracle_data = fetch_chainlink_oracle_data()
     price_basis_gap = abs(current_price - oracle_data["oracle_price"]) / oracle_data["oracle_price"]
     dex_data = fetch_uniswap_liquidity(oracle_data["oracle_price"])
+    quoter_spot_usd = float(dex_data.get("pool_spot_usd") or oracle_data["oracle_price"])
     try:
         quoter_curve = build_uniswap_v3_slippage_curve(
-            oracle_data["oracle_price"],
+            quoter_spot_usd,
             fallback_liquidity_usd=dex_data["liquidity_usd"],
         )
     except Exception as exc:
         quoter_curve = build_uniswap_v3_slippage_curve(
-            oracle_data["oracle_price"],
+            quoter_spot_usd,
             fallback_liquidity_usd=dex_data["liquidity_usd"],
             w3=False,
         )

@@ -53,7 +53,7 @@ interface ISwapRouter {
 
 /**
  * @title FlexLendingVault
- * @notice Minimal WETH-collateralized, USD-pegged-FLEX (USDC proxy) lending vault executing
+ * @notice WETH-collateralized, USD-pegged-FLEX (USDC proxy) lending vault executing
  *         real liquidations through Ethereum Mainnet Uniswap V3 (0.30% pool) on a Hardhat fork.
  */
 contract FlexLendingVault {
@@ -69,6 +69,7 @@ contract FlexLendingVault {
     uint256 private constant PRICE_SCALE = 1e20; // WETH (1e18) * USD8 (1e8) / 1e20 = USDC (1e6)
 
     address public immutable owner;
+    uint256 private _locked = 1;
 
     // Governance risk parameters injected from Python Risk Engine
     uint256 public ltvBps;
@@ -79,6 +80,10 @@ contract FlexLendingVault {
     bool public enableDynamicCloseFactor;
     uint256 public hfFullLiqThreshold1e18;
     uint256 public fixedCloseFactorBps;
+
+    // Safety guards (oracle freshness & Chainlink-anchored swap slippage floor)
+    uint256 public maxOracleStalenessSec;
+    uint256 public maxSwapSlippageBps; // 0 = uncapped (for uncapped crash demos)
 
     // 0 => live Chainlink oracle; >0 => stressed/lagged oracle price in 8 decimals
     uint256 public stressOraclePriceUsd8;
@@ -92,15 +97,26 @@ contract FlexLendingVault {
         uint256 lastAccrual;
     }
 
+    struct LiqPlan {
+        uint256 oraclePrice8;
+        uint256 repayTarget;
+        uint256 wethSeized;
+        bool usedFullCloseFactor;
+    }
+
     mapping(address => Position) public positions;
 
     error OnlyOwner();
+    error Reentrancy();
     error InvalidParams();
     error ZeroAmount();
+    error NoDebt();
+    error InsufficientCollateral(uint256 requested, uint256 available);
     error DebtCeilingExceeded(uint256 newTotalDebt, uint256 ceiling);
     error InitialLtvExceeded(uint256 newDebt, uint256 maxAllowedDebt);
     error PositionHealthy(uint256 hf);
     error InvalidOraclePrice();
+    error StaleOraclePrice(uint256 updatedAt, uint256 currentTimestamp);
 
     event RiskParamsUpdated(
         uint256 ltvBps,
@@ -110,8 +126,11 @@ contract FlexLendingVault {
         uint256 borrowAprBps,
         bool enableDynamicCloseFactor
     );
+    event SafetyGuardsUpdated(uint256 maxOracleStalenessSec, uint256 maxSwapSlippageBps);
     event StressOracleUpdated(uint256 stressOraclePriceUsd8);
     event DepositedAndBorrowed(address indexed borrower, uint256 wethAdded, uint256 usdcBorrowed);
+    event Repaid(address indexed borrower, uint256 usdcRepaid, uint256 remainingDebtUsdc6);
+    event Withdrawn(address indexed borrower, uint256 wethWithdrawn, uint256 remainingCollateralWeth);
     event Liquidated(
         address indexed borrower,
         address indexed liquidator,
@@ -128,6 +147,13 @@ contract FlexLendingVault {
         _;
     }
 
+    modifier nonReentrant() {
+        if (_locked != 1) revert Reentrancy();
+        _locked = 2;
+        _;
+        _locked = 1;
+    }
+
     constructor(
         uint256 _ltvBps,
         uint256 _ltBps,
@@ -139,6 +165,8 @@ contract FlexLendingVault {
     ) {
         owner = msg.sender;
         fixedCloseFactorBps = 5000;
+        maxOracleStalenessSec = 7200; // 2h safe buffer for Mainnet Chainlink ETH/USD 1h heartbeat
+        maxSwapSlippageBps = 0;       // Uncapped by default; enable via setSafetyGuards
         _setRiskParams(
             _ltvBps,
             _ltBps,
@@ -168,6 +196,13 @@ contract FlexLendingVault {
             _enableDynamicCloseFactor,
             _hfFullLiqThreshold1e18
         );
+    }
+
+    function setSafetyGuards(uint256 _maxOracleStalenessSec, uint256 _maxSwapSlippageBps) external onlyOwner {
+        if (_maxSwapSlippageBps >= BPS) revert InvalidParams();
+        maxOracleStalenessSec = _maxOracleStalenessSec;
+        maxSwapSlippageBps = _maxSwapSlippageBps;
+        emit SafetyGuardsUpdated(_maxOracleStalenessSec, _maxSwapSlippageBps);
     }
 
     function _setRiskParams(
@@ -208,8 +243,18 @@ contract FlexLendingVault {
         if (stressOraclePriceUsd8 > 0) {
             return stressOraclePriceUsd8;
         }
-        (, int256 answer, , , ) = IChainlinkAggregatorV3(CHAINLINK_ETH_USD).latestRoundData();
-        if (answer <= 0) revert InvalidOraclePrice();
+        (uint80 roundId, int256 answer, , uint256 updatedAt, uint80 answeredInRound) =
+            IChainlinkAggregatorV3(CHAINLINK_ETH_USD).latestRoundData();
+        if (answer <= 0 || updatedAt == 0 || answeredInRound < roundId) {
+            revert InvalidOraclePrice();
+        }
+        if (
+            maxOracleStalenessSec > 0 &&
+            block.timestamp > updatedAt &&
+            (block.timestamp - updatedAt) > maxOracleStalenessSec
+        ) {
+            revert StaleOraclePrice(updatedAt, block.timestamp);
+        }
         return uint256(answer);
     }
 
@@ -253,7 +298,7 @@ contract FlexLendingVault {
         return (collUsd6 * ltBps * 1e18) / (debt * BPS);
     }
 
-    function depositAndBorrow(uint256 wethAmount, uint256 borrowUsdc6) external {
+    function depositAndBorrow(uint256 wethAmount, uint256 borrowUsdc6) external nonReentrant {
         if (wethAmount == 0 && borrowUsdc6 == 0) revert ZeroAmount();
         uint256 currentDebt = _syncBorrowerInterest(msg.sender);
         Position storage pos = positions[msg.sender];
@@ -283,40 +328,74 @@ contract FlexLendingVault {
         emit DepositedAndBorrowed(msg.sender, wethAmount, borrowUsdc6);
     }
 
+    function repay(uint256 usdcAmount) external nonReentrant returns (uint256 repaidUsdc6) {
+        if (usdcAmount == 0) revert ZeroAmount();
+        uint256 debt = _syncBorrowerInterest(msg.sender);
+        if (debt == 0) revert NoDebt();
+
+        Position storage pos = positions[msg.sender];
+        repaidUsdc6 = usdcAmount > debt ? debt : usdcAmount;
+        pos.debtUsdc6 = debt - repaidUsdc6;
+        totalDebtUsd6 -= repaidUsdc6;
+
+        require(IERC20(USDC).transferFrom(msg.sender, address(this), repaidUsdc6), "USDC_XFER_FROM");
+        emit Repaid(msg.sender, repaidUsdc6, pos.debtUsdc6);
+    }
+
+    function withdraw(uint256 wethAmount) external nonReentrant {
+        if (wethAmount == 0) revert ZeroAmount();
+        _syncBorrowerInterest(msg.sender);
+        Position storage pos = positions[msg.sender];
+        if (wethAmount > pos.collateralWeth) {
+            revert InsufficientCollateral(wethAmount, pos.collateralWeth);
+        }
+
+        pos.collateralWeth -= wethAmount;
+        if (pos.debtUsdc6 > 0) {
+            uint256 oraclePrice8 = getOraclePriceUsd8();
+            uint256 collUsd6 = (pos.collateralWeth * oraclePrice8) / PRICE_SCALE;
+            uint256 maxAllowedDebt = (collUsd6 * ltvBps) / BPS;
+            if (pos.debtUsdc6 > maxAllowedDebt) {
+                revert InitialLtvExceeded(pos.debtUsdc6, maxAllowedDebt);
+            }
+        }
+
+        require(IERC20(WETH).transfer(msg.sender, wethAmount), "WETH_XFER");
+        emit Withdrawn(msg.sender, wethAmount, pos.collateralWeth);
+    }
+
     function _computeLiquidationPlan(
         Position storage pos,
         uint256 debt
-    )
-        internal
-        view
-        returns (
-            uint256 repayTarget,
-            uint256 wethSeized,
-            bool usedFullCloseFactor
-        )
-    {
-        uint256 oraclePrice8 = getOraclePriceUsd8();
-        uint256 collUsd6 = (pos.collateralWeth * oraclePrice8) / PRICE_SCALE;
+    ) internal view returns (LiqPlan memory plan) {
+        plan.oraclePrice8 = getOraclePriceUsd8();
+        uint256 collUsd6 = (pos.collateralWeth * plan.oraclePrice8) / PRICE_SCALE;
         uint256 hf = debt == 0 ? type(uint256).max : (collUsd6 * ltBps * 1e18) / (debt * BPS);
         if (hf >= 1e18) revert PositionHealthy(hf);
 
-        usedFullCloseFactor = enableDynamicCloseFactor && (hf < hfFullLiqThreshold1e18);
-        uint256 cfBps = usedFullCloseFactor ? BPS : fixedCloseFactorBps;
-        repayTarget = (debt * cfBps) / BPS;
+        plan.usedFullCloseFactor = enableDynamicCloseFactor && (hf < hfFullLiqThreshold1e18);
+        uint256 cfBps = plan.usedFullCloseFactor ? BPS : fixedCloseFactorBps;
+        plan.repayTarget = (debt * cfBps) / BPS;
 
-        uint256 maxSeizeWeth = (repayTarget * (BPS + lbBps) * PRICE_SCALE) / (BPS * oraclePrice8);
-        wethSeized = maxSeizeWeth > pos.collateralWeth ? pos.collateralWeth : maxSeizeWeth;
+        uint256 maxSeizeWeth = (plan.repayTarget * (BPS + lbBps) * PRICE_SCALE) / (BPS * plan.oraclePrice8);
+        plan.wethSeized = maxSeizeWeth > pos.collateralWeth ? pos.collateralWeth : maxSeizeWeth;
     }
 
-    function _swapWethOnUniV3(uint256 wethAmount)
-        internal
-        returns (uint256 usdcReceived, uint256 expectedSpotUsdc6)
-    {
+    function _swapWethOnUniV3(
+        uint256 wethAmount,
+        uint256 oraclePrice8,
+        uint256 callerMinUsdcOut
+    ) internal returns (uint256 usdcReceived, uint256 expectedSpotUsdc6) {
         uint256 preSwapSpotUsd8 = getUniswapSpotPriceUsd8();
         expectedSpotUsdc6 = (wethAmount * preSwapSpotUsd8) / PRICE_SCALE;
         if (wethAmount == 0) {
             return (0, expectedSpotUsdc6);
         }
+        uint256 guardMinOut = maxSwapSlippageBps > 0
+            ? (((wethAmount * oraclePrice8) / PRICE_SCALE) * (BPS - maxSwapSlippageBps)) / BPS
+            : 0;
+        uint256 effectiveMinOut = callerMinUsdcOut > guardMinOut ? callerMinUsdcOut : guardMinOut;
+
         require(IERC20(WETH).approve(SWAP_ROUTER, wethAmount), "WETH_APPROVE");
         usdcReceived = ISwapRouter(SWAP_ROUTER).exactInputSingle(
             ISwapRouter.ExactInputSingleParams({
@@ -326,14 +405,14 @@ contract FlexLendingVault {
                 recipient: address(this),
                 deadline: block.timestamp,
                 amountIn: wethAmount,
-                amountOutMinimum: 0,
+                amountOutMinimum: effectiveMinOut,
                 sqrtPriceLimitX96: 0
             })
         );
     }
 
-    function liquidate(address borrower)
-        external
+    function _liquidate(address borrower, uint256 minUsdcOut)
+        internal
         returns (
             uint256 debtRepaid,
             uint256 wethSeized,
@@ -345,19 +424,20 @@ contract FlexLendingVault {
     {
         uint256 debt = _syncBorrowerInterest(borrower);
         Position storage pos = positions[borrower];
-        uint256 repayTarget;
-        (repayTarget, wethSeized, usedFullCloseFactor) = _computeLiquidationPlan(pos, debt);
+        LiqPlan memory plan = _computeLiquidationPlan(pos, debt);
+        wethSeized = plan.wethSeized;
+        usedFullCloseFactor = plan.usedFullCloseFactor;
         pos.collateralWeth -= wethSeized;
 
         uint256 expectedSpotUsdc6;
-        (usdcReceived, expectedSpotUsdc6) = _swapWethOnUniV3(wethSeized);
+        (usdcReceived, expectedSpotUsdc6) = _swapWethOnUniV3(wethSeized, plan.oraclePrice8, minUsdcOut);
 
         if (expectedSpotUsdc6 > 0 && usdcReceived < expectedSpotUsdc6) {
             realizedSlippageBps = ((expectedSpotUsdc6 - usdcReceived) * BPS) / expectedSpotUsdc6;
         }
 
-        if (usdcReceived >= repayTarget) {
-            debtRepaid = repayTarget;
+        if (usdcReceived >= plan.repayTarget) {
+            debtRepaid = plan.repayTarget;
             pos.debtUsdc6 = debt - debtRepaid;
             totalDebtUsd6 -= debtRepaid;
             uint256 liqProfit = usdcReceived - debtRepaid;
@@ -387,5 +467,35 @@ contract FlexLendingVault {
             badDebtCreated,
             usedFullCloseFactor
         );
+    }
+
+    function liquidate(address borrower)
+        external
+        nonReentrant
+        returns (
+            uint256 debtRepaid,
+            uint256 wethSeized,
+            uint256 usdcReceived,
+            uint256 realizedSlippageBps,
+            uint256 badDebtCreated,
+            bool usedFullCloseFactor
+        )
+    {
+        return _liquidate(borrower, 0);
+    }
+
+    function liquidateWithMinOut(address borrower, uint256 minUsdcOut)
+        external
+        nonReentrant
+        returns (
+            uint256 debtRepaid,
+            uint256 wethSeized,
+            uint256 usdcReceived,
+            uint256 realizedSlippageBps,
+            uint256 badDebtCreated,
+            bool usedFullCloseFactor
+        )
+    {
+        return _liquidate(borrower, minUsdcOut);
     }
 }

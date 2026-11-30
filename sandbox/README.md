@@ -6,10 +6,11 @@ Thư mục này tạo môi trường **Ethereum Mainnet Fork** cục bộ bằng
 
 ## 1. Cấu trúc thư mục
 
-- `contracts/FlexLendingVault.sol`: Hợp đồng vay mẫu (thế chấp `WETH`, vay `USDC` đại diện `1 FLEX = $1.00`), nhận bộ tham số `(LTV, LT*, LB*, Debt Ceiling*, Borrow APR, Dynamic Close Factor)` từ mô hình Python và gọi thẳng **Uniswap V3 `SwapRouter` (`0x8ad5...`, pool `0.30%`) thật** khi thanh lý. Đã tối ưu ngăn xếp để biên dịch trực tiếp ở cấu hình mặc định (không cần bật `viaIR`).
-- `export_engine_params.py`: Chạy động cơ V4 Python (Binance + Chainlink + QuoterV2 + LP Haircut) để xuất bộ tham số tối ưu và đường cong trượt giá ra `sandbox/last_params.json`.
+- `contracts/FlexLendingVault.sol`: Hợp đồng cho vay đầy đủ vòng đời (`depositAndBorrow`, `repay`, `withdraw`, `liquidate`, `liquidateWithMinOut`), tích hợp khóa `nonReentrant`, kiểm tra độ tươi Chainlink (`StaleOraclePrice`), sàn trượt giá neo theo Chainlink (`maxSwapSlippageBps`), nhận bộ tham số `(LTV, LT*, LB*, Debt Ceiling*, Borrow APR, Dynamic Close Factor)` từ mô hình Python và gọi thẳng **Uniswap V3 `SwapRouter` (`0x8ad5...`, pool `0.30%`) thật** khi thanh lý. Đã tối ưu ngăn xếp để biên dịch trực tiếp ở cấu hình mặc định (không cần bật `viaIR`).
+- `test/FlexLendingVault.test.js`: Bộ unit test Solidity độc lập trên Mainnet Fork (`repay`, `withdraw`, `StaleOraclePrice`, Chainlink-anchored slippage guard, `liquidateWithMinOut`, `OnlyOwner`).
+- `export_engine_params.py`: Chạy động cơ V4 Python (Binance + Chainlink + QuoterV2 + LP Haircut + 30 ví Pareto) để xuất bộ tham số tối ưu và đường cong trượt giá ra `sandbox/last_params.json`.
 - `scripts/validate_on_fork.js`: Script tự động chạy từ đầu đến cuối trên Mainnet Fork (`DebtCeilingExceeded` guard + đối chứng Kịch bản A An toàn vs. Kịch bản B Vượt trần).
-- `scripts/remix_lib.js`, `scripts/setup_remix_demo.js`, `scripts/crash_remix_pool.js`: Bộ script dựng sẵn **Vault A (An toàn theo App)** + **Vault B (Vượt trần)**, bơm tiền test (`50M USDC` + `WETH`) và xả cá voi làm pool Uniswap V3 sập giá thật để demo trực quan trên **Remix IDE**.
+- `scripts/remix_lib.js`, `scripts/setup_remix_demo.js`, `scripts/crash_remix_pool.js`: Bộ script dựng sẵn **Vault A (An toàn theo App)** + **Vault B (Vượt trần)**, bơm thanh khoản `USDC` + `WETH` và xả cá voi làm pool Uniswap V3 sập giá thật để demo trực quan trên **Remix IDE**.
 
 ---
 
@@ -34,8 +35,9 @@ Phù hợp để lấy số liệu đối chứng hoặc dùng làm phương án
 cd "d:\BTL Blockchain"
 python -X utf8 sandbox/export_engine_params.py
 
-# Bước 2: Chạy kiểm chứng vòng kín trên Hardhat Mainnet Fork (chạy xong tự thoát)
+# Bước 2: Chạy kiểm thử đơn vị Smart Contract & kiểm chứng vòng kín trên Hardhat Mainnet Fork
 cd "d:\BTL Blockchain\sandbox"
+npm test
 npm run validate
 ```
 
@@ -75,7 +77,7 @@ npm run validate
   Terminal sẽ in ra rõ ràng **4 địa chỉ quan trọng** dùng để copy vào Remix:
   - `Vault A` (An toàn theo App) và `Account #3` (`safeBorrower`)
   - `Vault B` (Vượt trần App) và `Account #4` (`unsafeBorrower`)
-  - `Account #1` (`0x7099...`, có sẵn `5,000 WETH` để thử vay vượt trần bằng tay trên `Vault A`)
+  - `Account #1` (`0x7099...`, đã cấp sẵn `WETH` đủ lớn để thử vay vượt trần bằng tay trên `Vault A`, kèm thông số `wethAmount` & `borrowUsdc6` in sẵn trên Terminal)
   - `Account #2` (`0x3C44...`, ví Liquidator dùng để bấm nút `liquidate`)
 
 ---
@@ -102,9 +104,7 @@ npm run validate
 2. Xổ xuống mục `FLEXLENDINGVAULT` vừa hiện bên dưới:
    - Bấm các nút xanh `ltvBps`, `ltBps`, `debtCeilingUsd6`, `getUniswapSpotPriceUsd8` để xem cấu hình từ App và giá pool sau cú sập.
 3. Đổi **ACCOUNT** trên cùng sang **Ví 2 (`0x7099...` — `Account #1`)**.
-4. Mở nút cam **`depositAndBorrow`**, nhập:
-   - `wethAmount`: `4000000000000000000000` *(4,000 WETH)*
-   - `borrowUsdc6`: `6000000000000` *(6,000,000 USDC — cố tình vượt trần của Vault A)*
+4. Mở nút cam **`depositAndBorrow`**, copy đúng cặp `wethAmount` và `borrowUsdc6` từ dòng **`Input vuot tran Vault A`** do PowerShell vừa in ra ở bước `npm run remix-setup` (ví dụ `wethAmount` tương ứng số WETH của `Account #1` và `borrowUsdc6` vượt trần `debtCeilingUsd6` của `Vault A`).
 5. Bấm **`transact`** $\rightarrow$ Terminal hiện dấu **X đỏ** kèm lỗi **`DebtCeilingExceeded`** (chứng minh chốt chặn trần vay hoạt động ngay khi mở vị thế).
 
 #### 2) Thanh lý `Vault A` (Tuân thủ tham số App $\rightarrow$ `$0` Nợ xấu)

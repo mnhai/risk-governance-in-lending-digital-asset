@@ -101,15 +101,18 @@ async function setupRemixDemo() {
   const vaultUnsafeAddr = await vaultUnsafe.getAddress();
 
   const usdc = new ethers.Contract(USDC_ADDR, ERC20_ABI, owner);
-  await setUsdcBalance(usdc, vaultSafeAddr, 50_000_000n * 1_000_000n);
-  await setUsdcBalance(usdc, vaultUnsafeAddr, 50_000_000n * 1_000_000n);
+  const vaultFundingUsdc = BigInt(Math.max(50_000_000, Math.ceil(unsafeCeilingUsd * 1.5))) * 1_000_000n;
+  await setUsdcBalance(usdc, vaultSafeAddr, vaultFundingUsdc);
+  await setUsdcBalance(usdc, vaultUnsafeAddr, vaultFundingUsdc);
 
   const weth = new ethers.Contract(WETH_ADDR, WETH_ABI, owner);
   const oracleUsd = Number(await vaultSafe.getOraclePriceUsd8()) / 1e8;
   const uniSpotUsd = Number(await vaultSafe.getUniswapSpotPriceUsd8()) / 1e8;
 
   // Account #1: ready for manual depositAndBorrow / DebtCeilingExceeded testing on Vault A
-  const manualWeth = await fundWeth(manualBorrower, 5000);
+  const manualBorrowUsd = Math.ceil((safeCeilingUsd + 2_000_000) / 1_000_000) * 1_000_000;
+  const manualEthNeeded = Math.max(5000, Math.ceil((manualBorrowUsd * 1.15) / (safeLtv * oracleUsd)));
+  const manualWeth = await fundWeth(manualBorrower, manualEthNeeded);
   await (await weth.connect(manualBorrower).approve(vaultSafeAddr, manualWeth)).wait();
 
   // Account #3: Safe borrower position on Vault A (~40% of Safe Debt Ceiling, capped at $2.2M so single-tx swap stays 0% bad debt)
@@ -144,6 +147,7 @@ async function setupRemixDemo() {
     unsafeBorrower: unsafeBorrower.address,
     initialOracleUsd: oracleUsd,
     initialUniSpotUsd: uniSpotUsd,
+    manualTest: { wethAmountEth: manualEthNeeded, borrowUsd: manualBorrowUsd },
     safeConfig: { ltv: safeLtv, lt: safeLt, lb: safeLb, ceilingUsd: safeCeilingUsd, debtUsd: safeDebtUsd },
     unsafeConfig: { ltv: unsafeLtv, lt: unsafeLt, lb: unsafeLb, ceilingUsd: unsafeCeilingUsd, debtUsd: unsafeDebtUsd },
   };

@@ -11,7 +11,9 @@ class ModelConfig:
     seed: int = 42
 
     # Borrower-agent population (stylized portfolio)
-    n_borrower_agents: int = 10
+    n_borrower_agents: int = 30
+    borrower_distribution: str = "pareto"  # "pareto" (whale-dominated DeFi book) or "lognormal"
+    borrower_pareto_alpha: float = 1.8
     borrower_size_sigma: float = 0.45
     min_borrow_utilization: float = 0.80
     max_borrow_utilization: float = 1.00
@@ -35,6 +37,7 @@ class ModelConfig:
     borrow_apr: float = 0.0  # APR used by the single-rate compatibility wrapper
     borrow_apr_scenarios: tuple[float, ...] = (0.00, 0.05, 0.10, 0.20)  # Illustrative annual APR scenarios
     liquidation_gas_cost_usd: float = 0.0  # Set from a measured/assumed gas scenario
+    enable_greedy_liquidation: bool = True  # Sequential marginal-profit keeper execution
 
     # Oracle staleness proxy, calibrated from recent Chainlink rounds
     oracle_delay_hours: float = 1.0
@@ -92,6 +95,14 @@ class ModelConfig:
             raise ValueError("horizon_days, steps_per_day và n_sims phải > 0.")
         if self.n_borrower_agents <= 0:
             raise ValueError("n_borrower_agents phải > 0.")
+        if self.borrower_distribution not in ("pareto", "lognormal"):
+            raise ValueError("borrower_distribution phải là 'pareto' hoặc 'lognormal'.")
+        if (
+            isinstance(self.borrower_pareto_alpha, bool)
+            or not math.isfinite(float(self.borrower_pareto_alpha))
+            or float(self.borrower_pareto_alpha) <= 1.0
+        ):
+            raise ValueError("borrower_pareto_alpha phải là số hữu hạn > 1.0.")
         if self.borrower_size_sigma < 0:
             raise ValueError("borrower_size_sigma không được âm.")
         if self.borrower_collateral_scale <= 0 or not math.isfinite(self.borrower_collateral_scale):
@@ -126,8 +137,10 @@ class ModelConfig:
             raise ValueError("min_lt_ltv_buffer phải là số hữu hạn thuộc [0, 1).")
         if not math.isfinite(self.max_lt_lb_product) or not (0.0 < self.max_lt_lb_product <= 1.0):
             raise ValueError("max_lt_lb_product phải là số hữu hạn thuộc (0, 1].")
-        if self.liquidation_bonus < 0 or self.borrow_apr < 0 or self.liquidation_gas_cost_usd < 0 or any(rate < 0 for rate in self.borrow_apr_scenarios):
+        if not math.isfinite(self.liquidation_gas_cost_usd) or self.liquidation_bonus < 0 or self.borrow_apr < 0 or self.liquidation_gas_cost_usd < 0 or any(rate < 0 for rate in self.borrow_apr_scenarios):
             raise ValueError("liquidation_bonus và borrow APR không được âm.")
+        if not isinstance(self.enable_greedy_liquidation, bool):
+            raise ValueError("enable_greedy_liquidation phải là kiểu bool.")
         if not math.isfinite(self.borrower_size_sigma) or not math.isfinite(self.oracle_delay_hours):
             raise ValueError("Các tham số phân phối borrower và oracle phải hữu hạn.")
         if self.oracle_delay_hours < 0:

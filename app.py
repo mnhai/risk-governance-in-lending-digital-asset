@@ -312,7 +312,7 @@ with st.expander("⚙️ Tùy chỉnh lưới (LTV, LT, LB) & Tham số nâng ca
         )
 
     st.caption("**Nhóm D · Chế độ Dữ liệu, Cú sốc Thanh khoản & Giới hạn Quản trị Rủi ro**")
-    d_c1, d_c2, d_c3 = st.columns([0.95, 1.15, 1.9])
+    d_c1, d_c2, d_c3 = st.columns([0.95, 1.25, 1.80])
     with d_c1:
         opt_offline_demo_mode = st.toggle(
             "Chế độ Demo Offline",
@@ -330,7 +330,7 @@ with st.expander("⚙️ Tùy chỉnh lưới (LTV, LT, LB) & Tham số nâng ca
     with d_c3:
         st.markdown(
             '<div class="opt-pills" style="margin-top:0.15rem">'
-            '<span class="opt-pill"><strong>Động cơ mặc định:</strong> Truncated Downside Jumps · '
+            '<span class="opt-pill"><strong>Động cơ mặc định:</strong> Greedy Liquidator · Truncated Downside Jumps · '
             'Uniswap V3 QuoterV2 (tự fallback TVL) · GARCH(1,1)</span>'
             "</div>",
             unsafe_allow_html=True,
@@ -467,6 +467,7 @@ if run_optimizer:
                         min_lt_ltv_buffer=float(opt_min_buffer),
                         max_lt_lb_product=float(opt_max_lt_lb),
                         liquidation_gas_cost_usd=float(opt_gas_usd),
+                        enable_greedy_liquidation=True,
                         oracle_delay_hours=float(opt_oracle["oracle_p90_update_interval_hours"]),
                         dex_liquidity_usd=float(opt_dex["liquidity_usd"]),
                         min_ltv=float(opt_ltv_grid[0]),
@@ -2523,7 +2524,20 @@ with inputs_tab:
                         {"Thông số": "Số downside jumps", "Giá trị": f"{merton_params['jump_count']:,}"},
                         *garch_full_rows,
                         {"Thông số": "Truncated Jumps / QuoterV2 / GARCH", "Giá trị": f"{'ON' if opt_cfg_used.use_truncated_downside_jumps else 'OFF'} / {'ON' if opt_cfg_used.use_uniswap_v3_quoter else 'OFF'} / {'ON' if opt_cfg_used.enable_garch_volatility else 'OFF'}"},
-                        {"Thông số": "Borrowers / Base Scale", "Giá trị": f"{opt_cfg_used.n_borrower_agents:,} agents · {opt_cfg_used.borrower_collateral_scale:,.1f}x"},
+                        {"Thông số": "Thứ tự thanh lý", "Giá trị": "Greedy (Marginal Profit)" if opt_cfg_used.enable_greedy_liquidation else "Batch (Legacy)"},
+                        {"Thông số": "Gas thanh lý", "Giá trị": f"${float(opt_cfg_used.liquidation_gas_cost_usd):,.0f}"},
+                        {
+                            "Thông số": "Borrowers / Base Scale",
+                            "Giá trị": (
+                                f"{opt_cfg_used.n_borrower_agents:,} agents ("
+                                + (
+                                    f"Pareto α={getattr(opt_cfg_used, 'borrower_pareto_alpha', 1.8):g}"
+                                    if getattr(opt_cfg_used, "borrower_distribution", "lognormal") == "pareto"
+                                    else "Lognormal"
+                                )
+                                + f") · {opt_cfg_used.borrower_collateral_scale:,.1f}x"
+                            ),
+                        },
                         {"Thông số": "Mô phỏng / Kỳ hạn", "Giá trị": f"{opt_cfg_used.n_sims:,} paths · {opt_cfg_used.horizon_days} ngày ({opt_cfg_used.steps_per_day} bước/ngày)"},
                         {"Thông số": "Khoảng LTV", "Giá trị": f"{opt_cfg_used.min_ltv:.0%}–{opt_cfg_used.max_ltv:.0%} (bước {opt_cfg_used.ltv_step:.0%})"},
                     ]

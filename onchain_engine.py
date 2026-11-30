@@ -192,6 +192,43 @@ def fetch_chainlink_oracle_data(sample_rounds: int = 40) -> dict:
     }
 
 
+def decode_uniswap_v3_pool_spot_usd(
+    sqrt_price_x96: int,
+    token0: str,
+    token1: str,
+    usdc_decimals: int = 6,
+    weth_decimals: int = 18,
+) -> float:
+    """Decode Uniswap V3 ETH/USDC spot price in USD from slot0.sqrtPriceX96."""
+    sq_val = int(sqrt_price_x96)
+    if sq_val <= 0:
+        raise ValueError("sqrtPriceX96 phải là số nguyên dương.")
+    t0 = str(token0).lower()
+    t1 = str(token1).lower()
+    usdc_l = USDC_ADDRESS.lower()
+    weth_l = WETH_ADDRESS.lower()
+    if {t0, t1} != {usdc_l, weth_l}:
+        raise ValueError("Pool Uniswap trả về không đúng cặp USDC/WETH dự kiến.")
+
+    dec_diff = int(weth_decimals) - int(usdc_decimals)
+    q192 = 1 << 192
+    sq = sq_val * sq_val
+    if t0 == usdc_l:
+        if dec_diff >= 0:
+            pool_spot_usd = ((10 ** dec_diff) * q192) / sq
+        else:
+            pool_spot_usd = q192 / (sq * (10 ** (-dec_diff)))
+    else:
+        if dec_diff >= 0:
+            pool_spot_usd = (sq * (10 ** dec_diff)) / q192
+        else:
+            pool_spot_usd = sq / (q192 * (10 ** (-dec_diff)))
+
+    if not np.isfinite(pool_spot_usd) or pool_spot_usd <= 0.0:
+        raise ValueError("Giá spot Uniswap V3 giải mã không hợp lệ.")
+    return float(pool_spot_usd)
+
+
 def fetch_uniswap_liquidity(oracle_price: float) -> dict:
     """Read V3 pool state and report pool-balance TVL as a coarse proxy.
 
@@ -213,11 +250,21 @@ def fetch_uniswap_liquidity(oracle_price: float) -> dict:
     active_liquidity = int(pool.functions.liquidity().call())
 
     balances = {}
+    token_decimals = {}
     for address, symbol in [(USDC_ADDRESS, "USDC"), (WETH_ADDRESS, "WETH")]:
         token = w3.eth.contract(address=Web3.to_checksum_address(address), abi=ERC20_ABI)
         decimals = int(token.functions.decimals().call())
         raw_balance = int(token.functions.balanceOf(UNI_V3_ETH_USDC_POOL).call())
         balances[symbol] = raw_balance / (10 ** decimals)
+        token_decimals[symbol] = decimals
+
+    pool_spot_usd = decode_uniswap_v3_pool_spot_usd(
+        int(slot0[0]),
+        token0,
+        token1,
+        usdc_decimals=token_decimals["USDC"],
+        weth_decimals=token_decimals["WETH"],
+    )
 
     usdc_value = balances["USDC"]
     weth_value = balances["WETH"] * float(oracle_price)
@@ -231,6 +278,7 @@ def fetch_uniswap_liquidity(oracle_price: float) -> dict:
         "token1": token1,
         "sqrt_price_x96": int(slot0[0]),
         "tick": int(slot0[1]),
+        "pool_spot_usd": float(pool_spot_usd),
         "active_liquidity": active_liquidity,
         "usdc_balance": balances["USDC"],
         "weth_balance": balances["WETH"],

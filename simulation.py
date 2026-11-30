@@ -111,6 +111,29 @@ def _calibrate_truncated_normal_loc(target_mean: float, sigma: float) -> float:
     return 0.5 * (lo + hi)
 
 
+def _truncated_neg_normal_var(target_mean: float, sigma: float) -> float:
+    """Exact Var(X | X <= 0) for mean-preserving truncated negative normal."""
+    target = float(target_mean)
+    sig = float(sigma)
+    if target >= 0.0 or sig <= 1e-12:
+        return 0.0
+
+    mu_pre = _calibrate_truncated_normal_loc(target, sig)
+    beta = -mu_pre / sig
+    if beta >= -5.0:
+        g = _truncated_neg_normal_g(beta)
+        mills = max(g - beta, 0.0)
+        return max((sig * sig) * (1.0 - mills * g), 0.0)
+
+    # Deep-tail branch (beta < -5.0): continued-fraction identity avoids cancellation
+    t = -beta
+    c2 = 0.0
+    for k in range(30, 1, -1):
+        c2 = k / (t + c2)
+    c1 = 1.0 / (t + c2)
+    return max((sig * sig) * c1 * (c2 - c1), 0.0)
+
+
 def _sample_truncated_negative_normal(
     rng: np.random.Generator,
     target_mean: float,
@@ -235,8 +258,14 @@ def simulate_merton_jump_diffusion(
         daily_var = np.full(n_sims, current_daily_var, dtype=np.float64)
         diffusion = np.empty((n_steps, n_sims), dtype=np.float64)
         steps_per_day = float(config.steps_per_day)
-        jump_daily_mean = (lam / 365.0) * mu_j
-        jump_daily_var = (lam / 365.0) * (mu_j ** 2 + sigma_j ** 2)
+        if config.use_truncated_downside_jumps:
+            eff_mu_j = mu_j if mu_j < 0.0 else 0.0
+            indiv_jump_var = _truncated_neg_normal_var(mu_j, sigma_j)
+        else:
+            eff_mu_j = mu_j
+            indiv_jump_var = sigma_j ** 2
+        jump_daily_mean = (lam / 365.0) * eff_mu_j
+        jump_daily_var = (lam / 365.0) * (eff_mu_j ** 2 + indiv_jump_var)
         for day_idx in range(config.horizon_days):
             s0 = day_idx * config.steps_per_day
             s1 = (day_idx + 1) * config.steps_per_day

@@ -1,6 +1,6 @@
 # HƯỚNG DẪN CÀI ĐẶT VÀ CHẠY DỰ ÁN (SETUP GUIDE · V4)
 
-> Hỗ trợ chạy trên **macOS** và **Windows** (Yêu cầu Python >= 3.10).
+> Hỗ trợ chạy trên **macOS** và **Windows** (Yêu cầu Python >= 3.10 và Node.js >= 18 nếu chạy Hardhat Sandbox).
 
 ---
 
@@ -9,8 +9,8 @@
 Mở Terminal (macOS) hoặc Command Prompt / PowerShell (Windows) và chạy:
 
 ```bash
-git clone https://github.com/mn20050129-wq/BTL-TienSo-CNBlockchain-Nhom10.git
-cd BTL-TienSo-CNBlockchain-Nhom10
+git clone https://github.com/mnhai/risk-governance-in-lending-digital-asset.git
+cd risk-governance-in-lending-digital-asset
 ```
 
 ---
@@ -61,7 +61,7 @@ Tạo file `.env` từ file mẫu:
   copy .env.example .env
   ```
 
-*(Tùy chọn: Mở file `.env` và điền `ALCHEMY_URL` nếu muốn kết nối RPC Mainnet trực tiếp. Nếu không điền hoặc mạng/API bị chặn, hệ thống sẽ thử các RPC công khai dự phòng và giao diện Dashboard hỗ trợ **Chế độ Demo Offline** tự động/chủ động).*
+*(Tùy chọn: Mở file `.env` và điền `ALCHEMY_URL` nếu muốn kết nối RPC Mainnet trực tiếp hoặc chạy Hardhat Mainnet Fork. Nếu không điền hoặc mạng/API bị chặn, hệ thống sẽ thử các RPC công khai dự phòng và giao diện Dashboard hỗ trợ **Chế độ Demo Offline** tự động/chủ động).*
 
 Kiểm tra nhanh kết nối mạng, RPC, Chainlink, Uniswap V3 `QuoterV2` và Binance:
 ```bash
@@ -93,8 +93,19 @@ streamlit run app.py
 python -X utf8 stress_test_cp4.py
 ```
 
-### Cách 4: Chạy kiểm thử toàn bộ mô hình (Unit Tests)
+### Cách 4: Chạy toàn bộ kiểm thử đơn vị Python (Unit Tests — Offline)
 ```bash
-python -X utf8 -m pytest -v test_model.py
+pytest -q
 ```
-*(Kết quả yêu cầu: 60 passed).*
+*(Kết quả hiện tại: `81 passed, 8 subtests passed`, gồm `70` test trong `test_model.py` và `11` test V4 trong `test_v4_upgrades.py`).*
+
+### Cách 5: Kiểm chứng Smart Contract trên Hardhat Mainnet Fork Sandbox
+```powershell
+python -X utf8 sandbox/export_engine_params.py
+cd sandbox
+npm install
+npm run compile
+npx hardhat test
+npm run validate
+```
+*(Xem hướng dẫn chi tiết cho Terminal & Remix IDE tại `sandbox/README.md`).*

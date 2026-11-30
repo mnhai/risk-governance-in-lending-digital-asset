@@ -477,8 +477,13 @@ class AgentEngineConsistencyTests(unittest.TestCase):
         paths = simulate_merton_jump_diffusion(3500.0, LtvPipelineTests.PARAMS, cfg_scaled)
         pop = generate_borrower_population(cfg_scaled)
         res = simulate_agent_based_portfolio(paths, 0.80, cfg_scaled, pop, oracle_anchor_price=3498.0)
-        # With 100x scale, peak liquidation slippage should exceed the 5% bonus in severe scenarios
-        self.assertGreater(float(res["Peak_Liquidation_Slippage_Scenarios"].max()), cfg_scaled.liquidation_bonus)
+        # Under Greedy marginal execution, keepers stop when marginal slippage reaches LB (~1.7x avg),
+        # so realized average peak slippage (~3.86%) still rises well above the inert 1x level.
+        self.assertGreater(float(res["Peak_Liquidation_Slippage_Scenarios"].max()), 0.5 * cfg_scaled.liquidation_bonus)
+        # Legacy batch mode executes the aggregate batch against average slippage (> LB)
+        cfg_batch = replace(cfg_scaled, enable_greedy_liquidation=False)
+        res_batch = simulate_agent_based_portfolio(paths, 0.80, cfg_batch, pop, oracle_anchor_price=3498.0)
+        self.assertGreater(float(res_batch["Peak_Liquidation_Slippage_Scenarios"].max()), cfg_batch.liquidation_bonus)
 
     def test_market_stress_contracts_optimal_ltv(self):
         """Under severe negative drift & high vol, optimal LTV strictly contracts or becomes infeasible."""
@@ -489,12 +494,15 @@ class AgentEngineConsistencyTests(unittest.TestCase):
         self.assertGreater(base_ltv, bear_ltv)
 
     def test_liquidity_drain_shifts_loss_to_closeout(self):
-        """Thin pool and high gas render liquidations unprofitable, shifting 100% loss to closeout."""
+        """Thin pool and high gas suppress liquidations and shift almost all loss to closeout."""
         from stress_test_cp4 import run_scenario_3b_liquidity_gas_stress
         df = run_scenario_3b_liquidity_gas_stress(n_sims=500, seed=42)
         stressed_row = df.iloc[-1]
-        self.assertEqual(stressed_row["Closeout Share"], "100.0%")
-        self.assertEqual(stressed_row["P(Liquidation)"], "0.00%")
+        closeout_share = float(stressed_row["Closeout Share"].rstrip("%"))
+        p_liq = float(stressed_row["P(Liquidation)"].rstrip("%"))
+        p_hf = float(stressed_row["P(HF Breach)"].rstrip("%"))
+        self.assertGreaterEqual(closeout_share, 95.0)
+        self.assertLess(p_liq, p_hf)
 
 
 class LegacyWrapperTests(unittest.TestCase):
@@ -1050,6 +1058,128 @@ class QuantitativeUpgradeTests(unittest.TestCase):
         extreme_mask = day1_log_ret < np.quantile(day1_log_ret, 0.05)
         calm_mask = np.abs(day1_log_ret) < np.quantile(np.abs(day1_log_ret), 0.50)
         self.assertGreater(float(np.var(day2_log_ret[extreme_mask])), float(np.var(day2_log_ret[calm_mask])) * 1.3)
+
+
+class GreedyLiquidationTests(unittest.TestCase):
+    """Tests for greedy marginal liquidation ordering and static gas cost gating."""
+
+    @staticmethod
+    def _cfg(**overrides) -> ModelConfig:
+        base = dict(
+            n_sims=1,
+            n_borrower_agents=3,
+            horizon_days=1,
+            steps_per_day=2,
+            oracle_delay_hours=0.0,
+            liquidation_threshold=0.85,
+            liquidation_bonus=0.06,
+            close_factor=0.50,
+            enable_dynamic_close_factor=False,
+            use_uniswap_v3_quoter=False,
+            dex_liquidity_usd=100_000.0,
+            slippage_coefficient=0.25,
+            slippage_exponent=1.0,
+            max_slippage=0.90,
+            liquidation_gas_cost_usd=0.0,
+            enable_greedy_liquidation=True,
+            seed=42,
+        )
+        base.update(overrides)
+        return ModelConfig(**base)
+
+    def test_config_validation_rejects_invalid_greedy_and_gas_params(self):
+        with self.assertRaises(ValueError):
+            ModelConfig(enable_greedy_liquidation="yes").validate()  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            ModelConfig(liquidation_gas_cost_usd=-10.0).validate()
+
+    def test_greedy_salvages_profitable_positions_when_batch_freezes(self):
+        paths = np.array([[2000.0], [1400.0], [2000.0]])
+        pop = {
+            "collateral_eth": np.array([40.0, 4.0, 2.0]),
+            "borrow_utilization": np.array([1.0, 1.0, 1.0]),
+        }
+        batch_cfg = self._cfg(enable_greedy_liquidation=False)
+        greedy_cfg = self._cfg(enable_greedy_liquidation=True)
+
+        res_batch = simulate_agent_based_portfolio(paths, 0.70, batch_cfg, pop, oracle_anchor_price=2000.0)
+        res_greedy = simulate_agent_based_portfolio(paths, 0.70, greedy_cfg, pop, oracle_anchor_price=2000.0)
+
+        self.assertEqual(int(res_batch["Liquidation_Events_Scenarios"][0]), 0)
+        self.assertEqual(int(res_greedy["Liquidation_Events_Scenarios"][0]), 2)
+        self.assertGreater(res_greedy["Partial_Batch_Liquidation_Steps"], 0)
+        self.assertLess(
+            float(res_greedy["Terminal_Debt_FLEX"][:, 0].sum()),
+            float(res_batch["Terminal_Debt_FLEX"][:, 0].sum()),
+        )
+
+        # Also confirm lower bad debt when price remains crashed
+        crash_stay = np.array([[2000.0], [1400.0], [1100.0]])
+        bd_batch = simulate_agent_based_portfolio(crash_stay, 0.70, batch_cfg, pop, oracle_anchor_price=2000.0)
+        bd_greedy = simulate_agent_based_portfolio(crash_stay, 0.70, greedy_cfg, pop, oracle_anchor_price=2000.0)
+        self.assertLess(
+            float(bd_greedy["Bad_Debt_Scenarios"][0]),
+            float(bd_batch["Bad_Debt_Scenarios"][0]),
+        )
+
+    def test_greedy_marginal_telescoping_matches_total_pool_slippage(self):
+        paths = np.array([[2000.0], [1400.0], [2000.0]])
+        pop = {
+            "collateral_eth": np.array([4.0, 2.0]),
+            "borrow_utilization": np.array([1.0, 1.0]),
+        }
+        cfg = self._cfg(n_borrower_agents=2, enable_greedy_liquidation=True)
+        res = simulate_agent_based_portfolio(paths, 0.70, cfg, pop, oracle_anchor_price=2000.0)
+
+        self.assertEqual(int(res["Liquidation_Events_Scenarios"][0]), 2)
+        # Seized notional = 0.5 * (4+2) * 1400 * 1.06 = 4452 USD
+        total_flow = 0.5 * 6.0 * 1400.0 * 1.06
+        expected_slip = 0.25 * (total_flow / 100_000.0)
+        expected_cost = total_flow * expected_slip
+        self.assertAlmostEqual(float(res["Slippage_Cost_Scenarios"][0]), expected_cost, places=9)
+
+    def test_greedy_stops_at_marginal_profitability_boundary(self):
+        paths = np.array([[2000.0], [1400.0], [2000.0]])
+        pop = {
+            "collateral_eth": np.array([18.0, 18.0]),
+            "borrow_utilization": np.array([1.0, 1.0]),
+        }
+        cfg = self._cfg(n_borrower_agents=2, enable_greedy_liquidation=True)
+        res = simulate_agent_based_portfolio(paths, 0.70, cfg, pop, oracle_anchor_price=2000.0)
+        # First 18 ETH is profitable (~3.34% slip < 5.66%), second pushes cumulative slip to ~6.68% -> negative marginal profit
+        self.assertEqual(int(res["Liquidation_Events_Scenarios"][0]), 1)
+        self.assertGreater(res["Partial_Batch_Liquidation_Steps"], 0)
+
+    def test_static_gas_cost_keeper_freeze_and_accounting(self):
+        pop_1 = {
+            "collateral_eth": np.array([1.0]),
+            "borrow_utilization": np.array([1.0]),
+        }
+        crash_path = np.array([[2000.0], [1400.0], [1100.0]])
+        cfg_low_gas = self._cfg(
+            n_sims=1,
+            n_borrower_agents=1,
+            liquidation_gas_cost_usd=10.0,
+            dex_liquidity_usd=10_000_000.0,
+        )
+        cfg_high_gas = self._cfg(
+            n_sims=1,
+            n_borrower_agents=1,
+            liquidation_gas_cost_usd=510.0,
+            dex_liquidity_usd=10_000_000.0,
+        )
+        r_low = simulate_agent_based_portfolio(crash_path, 0.70, cfg_low_gas, pop_1, oracle_anchor_price=2000.0)
+        r_high = simulate_agent_based_portfolio(crash_path, 0.70, cfg_high_gas, pop_1, oracle_anchor_price=2000.0)
+        self.assertGreater(int(r_low["Liquidation_Events_Scenarios"][0]), 0)
+        self.assertAlmostEqual(
+            float(r_low["Liquidation_Gas_Cost_Total_Scenarios"][0]),
+            float(r_low["Liquidation_Events_Scenarios"][0]) * 10.0,
+            places=9,
+        )
+        self.assertEqual(int(r_high["Liquidation_Events_Scenarios"][0]), 0)
+        self.assertTrue(bool(r_high["Health_Factor_Breach_Scenarios"][0]))
+        self.assertAlmostEqual(float(r_high["Liquidation_Gas_Cost_Total_Scenarios"][0]), 0.0, places=9)
+        self.assertGreater(float(r_high["Bad_Debt_Scenarios"][0]), float(r_low["Bad_Debt_Scenarios"][0]))
 
 
 if __name__ == "__main__":
