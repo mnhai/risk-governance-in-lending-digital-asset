@@ -32,3 +32,13 @@ sandbox/cache/
 sandbox/artifacts/
 sandbox/last_params.json
 sandbox/remix_state.json
+
+# Local Python Tests, Audits, Reports & Standalone Docs (excluded from GitHub)
+/test_*.py
+/audit_cp3_merton_mc.py
+/stress_test_cp4.py
+/TEST_REPORT_*.txt
+/HD_Setup.md
+
+# Local AI Agent Skills
+/.agents/
