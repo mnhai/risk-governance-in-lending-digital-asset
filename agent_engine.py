@@ -106,6 +106,236 @@ def _lagged_oracle_price(
     return simulated_lagged * (float(oracle_anchor_price) / market_anchor)
 
 
+def _context_signature(
+    paths: np.ndarray,
+    config: ModelConfig,
+    oracle_anchor: float,
+    flex_price_paths: np.ndarray | None,
+) -> tuple:
+    haircut_pct = float(getattr(config, "liquidity_haircut_pct", 0.0))
+    haircut_trigger = float(getattr(config, "liquidity_haircut_trigger_pct", 0.15))
+    haircut_recovery = int(getattr(config, "liquidity_haircut_recovery_steps", 0))
+    flex_sig = (
+        ("custom", id(flex_price_paths), np.asarray(flex_price_paths).shape)
+        if flex_price_paths is not None
+        else ("mode", config.flex_price_mode, float(config.flex_initial_price_usd), float(config.flex_scenario_shock_pct))
+    )
+    return (
+        paths.shape,
+        float(paths[0, 0]),
+        float(oracle_anchor),
+        int(config.steps_per_day),
+        int(config.horizon_days),
+        float(config.oracle_delay_hours),
+        float(config.borrow_apr),
+        float(config.dex_liquidity_usd),
+        haircut_pct,
+        haircut_trigger,
+        haircut_recovery,
+        flex_sig,
+    )
+
+
+def precompute_simulation_context(
+    price_paths: np.ndarray,
+    config: ModelConfig,
+    oracle_anchor_price: float | None = None,
+    flex_price_paths: np.ndarray | None = None,
+) -> dict:
+    """Precompute scale- and LB-invariant path, oracle, and LP Haircut arrays once per CRN run."""
+    config.validate()
+    paths = np.asarray(price_paths, dtype=float)
+    if paths.ndim != 2 or paths.shape[0] < 2:
+        raise ValueError("price_paths phải có shape (n_steps + 1, n_sims).")
+    if not np.all(np.isfinite(paths)) or np.any(paths <= 0):
+        raise ValueError("price_paths chứa giá không hợp lệ.")
+
+    n_rows, n_sims = paths.shape
+    if n_sims != config.n_sims:
+        raise ValueError(
+            f"Số price paths ({n_sims}) không khớp config.n_sims ({config.n_sims})."
+        )
+    n_steps = n_rows - 1
+    s0 = float(paths[0, 0])
+    if not np.allclose(paths[0], s0):
+        raise ValueError("Tất cả price paths phải có cùng giá khởi tạo.")
+    oracle_anchor = float(oracle_anchor_price if oracle_anchor_price is not None else s0)
+    if oracle_anchor <= 0:
+        raise ValueError("oracle_anchor_price phải > 0.")
+
+    if flex_price_paths is not None:
+        flex_prices = np.asarray(flex_price_paths, dtype=float)
+        if flex_prices.shape == (n_rows,):
+            flex_prices = np.repeat(flex_prices[:, None], n_sims, axis=1)
+        elif flex_prices.shape != (n_rows, n_sims):
+            raise ValueError(f"flex_price_paths shape ({flex_prices.shape}) không khớp (n_steps + 1, n_sims).")
+    elif config.flex_price_mode == "scenario" and config.flex_scenario_shock_pct != 0.0:
+        base_flex_p = float(config.flex_initial_price_usd)
+        shocked_flex_p = base_flex_p * (1.0 + float(config.flex_scenario_shock_pct))
+        flex_prices = np.full((n_rows, n_sims), shocked_flex_p)
+        flex_prices[0, :] = base_flex_p
+    else:
+        flex_prices = np.full((n_rows, n_sims), float(config.flex_initial_price_usd))
+
+    initial_flex_price = float(flex_prices[0, 0])
+    if initial_flex_price <= 0:
+        raise ValueError("initial_flex_price phải > 0.")
+
+    eps = 1e-10
+    delay_steps = max(0.0, config.oracle_delay_hours * config.steps_per_day / 24.0)
+    dt_years = 1.0 / (365.0 * config.steps_per_day)
+    interest_factor = float(np.exp(config.borrow_apr * dt_years))
+
+    steps_arr = np.arange(1, n_rows, dtype=float)
+    eff_idx = np.clip(steps_arr - delay_steps, 0.0, float(n_steps))
+    lo_idx = np.floor(eff_idx).astype(np.intp)
+    hi_idx = np.minimum(lo_idx + 1, n_steps)
+    weights = (eff_idx - lo_idx)[:, None]
+    log_paths = np.log(np.maximum(paths, 1e-12))
+    oracle_prices = np.exp((1.0 - weights) * log_paths[lo_idx] + weights * log_paths[hi_idx]) * (
+        float(oracle_anchor) / s0
+    )
+
+    cum_interest = np.power(interest_factor, steps_arr)
+    terminal_interest = float(cum_interest[-1])
+    denom_price = np.maximum(cum_interest[:, None] * flex_prices[1:], eps)
+    price_ratio = oracle_prices / denom_price
+    min_price_ratio = np.min(price_ratio, axis=0)
+
+    haircut_pct = float(getattr(config, "liquidity_haircut_pct", 0.0))
+    haircut_enabled = haircut_pct > 0.0
+    haircut_trigger = float(getattr(config, "liquidity_haircut_trigger_pct", 0.15))
+    haircut_recovery = int(getattr(config, "liquidity_haircut_recovery_steps", 0))
+    effective_liquidity_usd = np.full(n_sims, float(config.dex_liquidity_usd), dtype=float)
+    has_haircut_triggered = np.zeros(n_sims, dtype=bool)
+    if haircut_enabled:
+        effective_liquidity_by_step = np.empty((n_steps, n_sims), dtype=float)
+        steps_since_haircut = np.full(n_sims, -1, dtype=np.int32)
+        rolling_window_steps = max(1, int(config.steps_per_day))
+        effective_liquidity_history: list[float] = [float(config.dex_liquidity_usd)]
+        for step_idx in range(n_steps):
+            step = step_idx + 1
+            lookback_step = max(0, step - rolling_window_steps)
+            lookback_price = paths[lookback_step]
+            m_price = paths[step]
+            drop_24h = (lookback_price - m_price) / np.maximum(lookback_price, eps)
+            drop_from_s0 = (paths[0] - m_price) / np.maximum(paths[0], eps)
+            path_drop = np.maximum(drop_24h, drop_from_s0)
+
+            new_triggers = (path_drop >= haircut_trigger) & ~has_haircut_triggered
+            if np.any(new_triggers):
+                has_haircut_triggered |= new_triggers
+                effective_liquidity_usd = np.where(
+                    has_haircut_triggered,
+                    float(config.dex_liquidity_usd) * (1.0 - haircut_pct),
+                    float(config.dex_liquidity_usd),
+                )
+                steps_since_haircut[new_triggers] = 0
+
+            if haircut_recovery > 0:
+                recovering = has_haircut_triggered & (steps_since_haircut >= 0)
+                steps_since_haircut[recovering] += 1
+                recovered = steps_since_haircut >= haircut_recovery
+                if np.any(recovered):
+                    effective_liquidity_usd[recovered] = float(config.dex_liquidity_usd)
+                    has_haircut_triggered[recovered] = False
+                    steps_since_haircut[recovered] = -1
+
+            effective_liquidity_by_step[step_idx] = effective_liquidity_usd
+            effective_liquidity_history.append(float(np.mean(effective_liquidity_usd)))
+    else:
+        effective_liquidity_by_step = None
+        effective_liquidity_history = [float(config.dex_liquidity_usd)] * n_rows
+
+    return {
+        "_signature": _context_signature(paths, config, oracle_anchor, flex_price_paths),
+        "n_rows": n_rows,
+        "n_steps": n_steps,
+        "n_sims": n_sims,
+        "s0": s0,
+        "oracle_anchor": oracle_anchor,
+        "flex_prices": flex_prices,
+        "initial_flex_price": initial_flex_price,
+        "interest_factor": interest_factor,
+        "oracle_prices": oracle_prices,
+        "cum_interest": cum_interest,
+        "terminal_interest": terminal_interest,
+        "min_price_ratio": min_price_ratio,
+        "haircut_pct": haircut_pct,
+        "haircut_enabled": haircut_enabled,
+        "effective_liquidity_usd": effective_liquidity_usd,
+        "has_haircut_triggered": has_haircut_triggered,
+        "effective_liquidity_by_step": effective_liquidity_by_step,
+        "effective_liquidity_history": effective_liquidity_history,
+    }
+
+
+def evaluate_hf_breach_invariance(
+    ltv: float,
+    lt: float,
+    config: ModelConfig,
+    base_borrower_population: dict,
+    precomputed_context: dict,
+) -> dict:
+    """Compute exact P(HF Breach) metrics analytically (strictly invariant to LB, Scale, and LP Haircut)."""
+    eps = 1e-10
+    s0 = float(precomputed_context["s0"])
+    oracle_anchor = float(precomputed_context["oracle_anchor"])
+    initial_flex_price = float(precomputed_context["initial_flex_price"])
+    min_price_ratio = precomputed_context["min_price_ratio"]
+    n_sims = int(precomputed_context["n_sims"])
+
+    collateral_profile = np.asarray(base_borrower_population["collateral_eth"], dtype=float)
+    utilization = np.asarray(base_borrower_population["borrow_utilization"], dtype=float)
+    initial_debt_flex_1d = (collateral_profile * s0 * float(ltv) * utilization) / initial_flex_price
+    initial_oracle_hf_1d = (
+        collateral_profile * oracle_anchor * float(lt)
+        / np.maximum(initial_debt_flex_1d * initial_flex_price, eps)
+    )
+
+    if bool(np.any(initial_debt_flex_1d <= eps)):
+        oracle_prices = precomputed_context["oracle_prices"]
+        cum_interest = precomputed_context["cum_interest"]
+        flex_prices = precomputed_context["flex_prices"]
+        min_hf = np.repeat(initial_oracle_hf_1d[:, None], n_sims, axis=1)
+        pos = initial_debt_flex_1d > eps
+        if np.any(pos):
+            denom = np.maximum(cum_interest[:, None] * flex_prices[1:], eps)
+            mpr = np.min(oracle_prices / denom, axis=0)
+            coeff = (collateral_profile[pos] * float(lt)) / initial_debt_flex_1d[pos]
+            min_hf[pos] = np.minimum(initial_oracle_hf_1d[pos, None], coeff[:, None] * mpr[None, :])
+    else:
+        base_hf_coeff = (collateral_profile * float(lt)) / initial_debt_flex_1d
+        min_hf = np.minimum(
+            initial_oracle_hf_1d[:, None],
+            base_hf_coeff[:, None] * min_price_ratio[None, :],
+        )
+
+    min_hf_per_scenario = np.min(min_hf, axis=0)
+    breach_mask = min_hf_per_scenario < 1.0
+    successes = int(np.sum(breach_mask))
+    p_hat = successes / n_sims
+    z = 1.959963984540054
+    z2 = z * z
+    denom_w = 1.0 + z2 / n_sims
+    center = (p_hat + z2 / (2.0 * n_sims)) / denom_w
+    half_w = z * math.sqrt(p_hat * (1.0 - p_hat) / n_sims + z2 / (4.0 * n_sims * n_sims)) / denom_w
+    ci_low = max(0.0, float(center - half_w))
+    ci_high = min(1.0, float(center + half_w))
+
+    return {
+        "breach_mask": breach_mask,
+        "hf_breach_count": successes,
+        "n_sims": n_sims,
+        "p_hf_breach": float(p_hat),
+        "p_hf_breach_ci95_low": ci_low,
+        "p_hf_breach_ci95_high": ci_high,
+        "mean_min_hf": float(np.mean(min_hf_per_scenario)),
+        "borrower_hf_breach_rate": float(np.mean(np.any(min_hf < 1.0, axis=1))),
+        "min_hf_per_scenario": min_hf_per_scenario,
+    }
+
+
 def simulate_agent_based_portfolio(
     price_paths: np.ndarray,
     ltv: float,
@@ -113,6 +343,7 @@ def simulate_agent_based_portfolio(
     borrower_population: dict,
     oracle_anchor_price: float | None = None,
     flex_price_paths: np.ndarray | None = None,
+    precomputed_context: dict | None = None,
 ) -> dict:
     """Simulate borrower/protocol/liquidator interactions for all MC paths.
 
@@ -165,27 +396,20 @@ def simulate_agent_based_portfolio(
     if oracle_anchor <= 0:
         raise ValueError("oracle_anchor_price phải > 0.")
 
-    # ------------------------------------------------------------------
-    # FLEX/USD Price Path Setup
-    # ------------------------------------------------------------------
-    if flex_price_paths is not None:
-        flex_prices = np.asarray(flex_price_paths, dtype=float)
-        if flex_prices.shape == (n_rows,):
-            flex_prices = np.repeat(flex_prices[:, None], n_sims, axis=1)
-        elif flex_prices.shape != (n_rows, n_sims):
-            raise ValueError(f"flex_price_paths shape ({flex_prices.shape}) không khớp (n_steps + 1, n_sims).")
-    elif config.flex_price_mode == "scenario" and config.flex_scenario_shock_pct != 0.0:
-        base_flex_p = float(config.flex_initial_price_usd)
-        shocked_flex_p = base_flex_p * (1.0 + float(config.flex_scenario_shock_pct))
-        flex_prices = np.full((n_rows, n_sims), shocked_flex_p)
-        flex_prices[0, :] = base_flex_p
-    else:
-        # Mode A: Pegged assumption (FLEX = 1 USD or flex_initial_price_usd)
-        flex_prices = np.full((n_rows, n_sims), float(config.flex_initial_price_usd))
+    expected_sig = _context_signature(paths, config, oracle_anchor, flex_price_paths)
+    ctx = (
+        precomputed_context
+        if isinstance(precomputed_context, dict) and precomputed_context.get("_signature") == expected_sig
+        else precompute_simulation_context(
+            paths,
+            config,
+            oracle_anchor_price=oracle_anchor,
+            flex_price_paths=flex_price_paths,
+        )
+    )
 
-    initial_flex_price = float(flex_prices[0, 0])
-    if initial_flex_price <= 0:
-        raise ValueError("initial_flex_price phải > 0.")
+    flex_prices = ctx["flex_prices"]
+    initial_flex_price = float(ctx["initial_flex_price"])
 
     # ------------------------------------------------------------------
     # Initial Portfolios (Borrower agents x Monte Carlo scenarios)
@@ -197,26 +421,12 @@ def simulate_agent_based_portfolio(
     initial_debt_flex = float(np.sum(initial_debt_flex_1d))
 
     eps = 1e-10
-    delay_steps = max(0.0, config.oracle_delay_hours * config.steps_per_day / 24.0)
-    dt_years = 1.0 / (365.0 * config.steps_per_day)
-    interest_factor = float(np.exp(config.borrow_apr * dt_years))
+    interest_factor = float(ctx["interest_factor"])
+    oracle_prices = ctx["oracle_prices"]
+    cum_interest = ctx["cum_interest"]
+    terminal_interest = float(ctx["terminal_interest"])
+    min_price_ratio = ctx["min_price_ratio"]
 
-    # Vectorized precomputation of lagged oracle prices for steps 1..n_steps
-    steps_arr = np.arange(1, n_rows, dtype=float)
-    eff_idx = np.clip(steps_arr - delay_steps, 0.0, float(n_steps))
-    lo_idx = np.floor(eff_idx).astype(np.intp)
-    hi_idx = np.minimum(lo_idx + 1, n_steps)
-    weights = (eff_idx - lo_idx)[:, None]
-    log_paths = np.log(np.maximum(paths, 1e-12))
-    oracle_prices = np.exp((1.0 - weights) * log_paths[lo_idx] + weights * log_paths[hi_idx]) * (
-        float(oracle_anchor) / s0
-    )
-
-    # Exact pre-breach screening: identify paths where ANY borrower ever breaches HF < 1.0.
-    # Paths where no borrower ever breaches HF < 1.0 cannot trigger liquidations, so their
-    # min_hf and terminal state are computed analytically without stepping through 168 loops.
-    cum_interest = np.power(interest_factor, steps_arr)
-    terminal_interest = float(cum_interest[-1])
     initial_oracle_hf_1d = (
         collateral_profile * oracle_anchor * config.liquidation_threshold
         / np.maximum(initial_debt_flex_1d * initial_flex_price, eps)
@@ -229,53 +439,12 @@ def simulate_agent_based_portfolio(
     slippage_cost = np.zeros(n_sims, dtype=float)
     peak_liquidation_slippage = np.zeros(n_sims, dtype=float)
 
-    # ------------------------------------------------------------------
-    # Endogenous Liquidity Crunch state (precomputed across all MC paths)
-    # ------------------------------------------------------------------
-    haircut_pct = float(getattr(config, "liquidity_haircut_pct", 0.0))
-    haircut_enabled = haircut_pct > 0.0
-    haircut_trigger = float(getattr(config, "liquidity_haircut_trigger_pct", 0.15))
-    haircut_recovery = int(getattr(config, "liquidity_haircut_recovery_steps", 0))
-    effective_liquidity_usd = np.full(n_sims, float(config.dex_liquidity_usd), dtype=float)
-    has_haircut_triggered = np.zeros(n_sims, dtype=bool)
-    if haircut_enabled:
-        effective_liquidity_by_step = np.empty((n_steps, n_sims), dtype=float)
-        steps_since_haircut = np.full(n_sims, -1, dtype=np.int32)
-        rolling_window_steps = max(1, int(config.steps_per_day))
-        effective_liquidity_history: list[float] = [float(config.dex_liquidity_usd)]
-        for step_idx in range(n_steps):
-            step = step_idx + 1
-            lookback_step = max(0, step - rolling_window_steps)
-            lookback_price = paths[lookback_step]
-            m_price = paths[step]
-            drop_24h = (lookback_price - m_price) / np.maximum(lookback_price, eps)
-            drop_from_s0 = (paths[0] - m_price) / np.maximum(paths[0], eps)
-            path_drop = np.maximum(drop_24h, drop_from_s0)
-
-            new_triggers = (path_drop >= haircut_trigger) & ~has_haircut_triggered
-            if np.any(new_triggers):
-                has_haircut_triggered |= new_triggers
-                effective_liquidity_usd = np.where(
-                    has_haircut_triggered,
-                    float(config.dex_liquidity_usd) * (1.0 - haircut_pct),
-                    float(config.dex_liquidity_usd),
-                )
-                steps_since_haircut[new_triggers] = 0
-
-            if haircut_recovery > 0:
-                recovering = has_haircut_triggered & (steps_since_haircut >= 0)
-                steps_since_haircut[recovering] += 1
-                recovered = steps_since_haircut >= haircut_recovery
-                if np.any(recovered):
-                    effective_liquidity_usd[recovered] = float(config.dex_liquidity_usd)
-                    has_haircut_triggered[recovered] = False
-                    steps_since_haircut[recovered] = -1
-
-            effective_liquidity_by_step[step_idx] = effective_liquidity_usd
-            effective_liquidity_history.append(float(np.mean(effective_liquidity_usd)))
-    else:
-        effective_liquidity_by_step = None
-        effective_liquidity_history = [float(config.dex_liquidity_usd)] * n_rows
+    haircut_pct = float(ctx["haircut_pct"])
+    haircut_enabled = bool(ctx["haircut_enabled"])
+    effective_liquidity_usd = ctx["effective_liquidity_usd"]
+    has_haircut_triggered = ctx["has_haircut_triggered"]
+    effective_liquidity_by_step = ctx["effective_liquidity_by_step"]
+    effective_liquidity_history = list(ctx["effective_liquidity_history"])
 
     gas_cost_usd = float(config.liquidation_gas_cost_usd)
     gas_cost_total = np.zeros(n_sims, dtype=float)
@@ -286,14 +455,9 @@ def simulate_agent_based_portfolio(
     # so collateral, debt, and min_hf remain exact without stepping through steps.
     has_zero_debt_agent = bool(np.any(initial_debt_flex_1d <= eps))
     if has_zero_debt_agent:
-        # Exact fallback when any agent has ~0 debt (rare edge case)
         min_hf = np.repeat(initial_oracle_hf_1d[:, None], n_sims, axis=1)
         active_idx = np.arange(n_sims, dtype=np.intp)
     else:
-        # Exact factorization: HF(t, b, j) = (coll_b * LT / debt_flex_b) * (oracle(t, j) / (cum_int(t) * flex(t, j)))
-        denom_price = np.maximum(cum_interest[:, None] * flex_prices[1:], eps)
-        price_ratio = oracle_prices / denom_price
-        min_price_ratio = np.min(price_ratio, axis=0)  # shape (n_sims,)
         base_hf_coeff = (collateral_profile * config.liquidation_threshold) / initial_debt_flex_1d
         min_hf = np.minimum(
             initial_oracle_hf_1d[:, None],

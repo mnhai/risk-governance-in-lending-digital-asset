@@ -1,11 +1,16 @@
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import math
+import os
+import sys
 
 import numpy as np
 import pandas as pd
 from dataclasses import replace
 
 from agent_engine import (
+    evaluate_hf_breach_invariance,
     generate_borrower_population,
+    precompute_simulation_context,
     scale_borrower_population,
     simulate_agent_based_portfolio,
 )
@@ -692,6 +697,213 @@ def summarize_liquidity_crunch_regimes(agent_result: dict) -> dict | None:
     }
 
 
+def build_baseline_cache_key(
+    snapshot: dict,
+    config: ModelConfig,
+    ltv_values,
+    lt_values,
+    lb_values,
+    min_scale: float,
+    max_scale: float | None,
+    max_iter: int = 10,
+    rel_tol: float = 0.025,
+) -> tuple:
+    """Build deterministic cache key for Baseline (0% LP Haircut) optimizer results.
+
+    Intentionally excludes LP Haircut parameters (pct, trigger, recovery_steps) and
+    transient borrower_collateral_scale so repeated Haircut sweeps reuse Baseline 0%.
+    """
+    mkt = snapshot.get("market") or {}
+    cl = snapshot.get("chainlink") or {}
+    uni = snapshot.get("uniswap") or {}
+    merton = snapshot.get("merton") or {}
+    garch = merton.get("garch") or {}
+    quoter = snapshot.get("uniswap_quoter") or {}
+    snap_sig = (
+        round(float(mkt.get("binance_eth_price", 0.0)), 8),
+        round(float(cl.get("oracle_price", 0.0)), 8),
+        round(float(cl.get("oracle_p90_update_interval_hours", 0.0)), 8),
+        round(float(uni.get("liquidity_usd", 0.0)), 2),
+        round(float(merton.get("mu", 0.0)), 8),
+        round(float(merton.get("sigma", 0.0)), 8),
+        round(float(merton.get("lam", 0.0)), 8),
+        round(float(garch.get("omega", 0.0)), 12),
+        round(float(garch.get("alpha", 0.0)), 8),
+        round(float(garch.get("beta", 0.0)), 8),
+        tuple(round(float(x), 4) for x in quoter.get("notional_usd", ())),
+        tuple(round(float(x), 8) for x in quoter.get("slippage", ())),
+    )
+    cfg_sig = (
+        int(config.horizon_days),
+        int(config.steps_per_day),
+        int(config.n_sims),
+        int(config.seed),
+        int(config.n_borrower_agents),
+        str(config.borrower_distribution),
+        float(config.borrower_pareto_alpha),
+        float(config.min_borrow_utilization),
+        float(config.max_borrow_utilization),
+        str(config.flex_price_mode),
+        float(config.flex_initial_price_usd),
+        float(config.flex_scenario_shock_pct),
+        float(config.close_factor),
+        bool(config.enable_dynamic_close_factor),
+        float(config.hf_full_liquidation_threshold),
+        float(config.full_liquidation_close_factor),
+        float(config.min_lt_ltv_buffer),
+        float(config.max_lt_lb_product),
+        float(config.borrow_apr),
+        float(config.liquidation_gas_cost_usd),
+        bool(config.enable_greedy_liquidation),
+        float(config.oracle_delay_hours),
+        float(config.dex_liquidity_usd),
+        bool(config.use_truncated_downside_jumps),
+        bool(config.enable_garch_volatility),
+        bool(config.use_uniswap_v3_quoter),
+        tuple(round(float(x), 4) for x in config.slippage_curve_notional_usd),
+        tuple(round(float(x), 8) for x in config.slippage_curve_rates),
+        float(config.max_bad_debt_probability),
+        float(config.max_cvar_ratio),
+        float(config.max_liquidation_probability),
+        float(config.max_hf_breach_probability) if config.max_hf_breach_probability is not None else None,
+        bool(config.use_ci_upper_bound),
+    )
+    grid_sig = (
+        tuple(round(float(x), 6) for x in ltv_values),
+        tuple(round(float(x), 6) for x in lt_values),
+        tuple(round(float(x), 6) for x in lb_values),
+        round(float(min_scale), 8),
+        round(float(max_scale), 8) if max_scale is not None else None,
+        int(max_iter),
+        round(float(rel_tol), 8),
+    )
+    return (snap_sig, cfg_sig, grid_sig)
+
+
+def _build_hf_breach_pruned_result(
+    ltv: float,
+    lt: float,
+    lb: float,
+    config: ModelConfig,
+    base_borrower_population: dict,
+    min_scale: float,
+    precomputed_context: dict,
+    hf_inv: dict,
+) -> dict:
+    """Build schema-exact INFEASIBLE result when scale/LB-invariant P(HF Breach) exceeds ceiling."""
+    s0 = float(precomputed_context["s0"])
+    initial_flex_price = float(precomputed_context["initial_flex_price"])
+    coll = np.asarray(base_borrower_population["collateral_eth"], dtype=float) * float(min_scale)
+    util = np.asarray(base_borrower_population["borrow_utilization"], dtype=float)
+    init_debt_usd = float(np.sum(coll * s0 * float(ltv) * util))
+    init_debt_flex = init_debt_usd / initial_flex_price
+    eff_liq_history = [float(x) for x in precomputed_context["effective_liquidity_history"]]
+    haircut_enabled = bool(precomputed_context["haircut_enabled"])
+    haircut_pct = float(precomputed_context["haircut_pct"])
+    crunch_mask = np.asarray(precomputed_context["has_haircut_triggered"], dtype=bool)
+    crunch_rate = float(np.mean(crunch_mask)) if haircut_enabled else 0.0
+
+    p_hf = float(hf_inv["p_hf_breach"])
+    p_hf_low = float(hf_inv["p_hf_breach_ci95_low"])
+    p_hf_high = float(hf_inv["p_hf_breach_ci95_high"])
+    hf_check_val = p_hf_high if config.use_ci_upper_bound else p_hf
+    hf_limit = float(config.max_hf_breach_probability) if config.max_hf_breach_probability is not None else 1.0
+    violations = [("P(HF Breach)", hf_check_val, hf_limit)] if hf_check_val > hf_limit else []
+
+    min_metrics = {
+        "LTV": float(ltv),
+        "LT": float(lt),
+        "LB": float(lb),
+        "Borrow APR": float(config.borrow_apr),
+        "Initial Debt USD": init_debt_usd,
+        "Initial Debt FLEX": init_debt_flex,
+        "Collateral Scale": float(min_scale),
+        "P(HF Breach)": p_hf,
+        "P(HF Breach) CI95 Low": p_hf_low,
+        "P(HF Breach) CI95 High": p_hf_high,
+        "P(Liquidation)": 0.0,
+        "P(Liquidation) CI95 Low": 0.0,
+        "P(Liquidation) CI95 High": 0.0,
+        "P(Bad Debt)": 0.0,
+        "P(Bad Debt) CI95 Low": 0.0,
+        "P(Bad Debt) CI95 High": 0.0,
+        "Expected Loss": 0.0,
+        "P(Realized Shortfall)": 0.0,
+        "Expected Realized Loss": 0.0,
+        "Expected Closeout Shortfall": 0.0,
+        "Expected Unhealthy Closeout Shortfall": 0.0,
+        "Expected Healthy Closeout Shortfall": 0.0,
+        "Closeout Share of Expected Loss": float("nan"),
+        "Peak Liquidation Slippage": 0.0,
+        "Expected Loss/InitialDebt": 0.0,
+        "Expected Slippage Cost": 0.0,
+        "Mean Minimum HF": float(hf_inv["mean_min_hf"]),
+        "VaR99": 0.0,
+        "CVaR99": 0.0,
+        "CVaR99/InitialDebt": 0.0,
+        "CVaR99/InitialDebt CI95 Low": 0.0,
+        "CVaR99/InitialDebt CI95 High": 0.0,
+        "Average Liquidation Events": 0.0,
+        "Average Full Liquidation Events": 0.0,
+        "Borrower HF Breach Rate": float(hf_inv["borrower_hf_breach_rate"]),
+        "Borrower Liquidation Rate": 0.0,
+        "Borrower Bad Debt Rate": 0.0,
+        "Liquidity Crunch Rate": crunch_rate,
+        "Mean Liquidation Gas Cost USD": 0.0,
+        "Partial Batch Liquidation Steps": 0,
+    }
+
+    crunch_regimes = None
+    if haircut_enabled:
+        breach_mask = np.asarray(hf_inv["breach_mask"], dtype=bool)
+        min_hfs = np.asarray(hf_inv["min_hf_per_scenario"], dtype=float)
+        n_sims = int(hf_inv["n_sims"])
+
+        def _pruned_group(mask: np.ndarray) -> dict:
+            cnt = int(np.sum(mask))
+            return {
+                "count": cnt,
+                "share": float(cnt / n_sims) if n_sims > 0 else 0.0,
+                "p_hf_breach": float(np.mean(breach_mask[mask])) if cnt > 0 else 0.0,
+                "p_liquidation": 0.0,
+                "p_bad_debt": 0.0,
+                "mean_peak_slippage": 0.0,
+                "p99_peak_slippage": 0.0,
+                "max_peak_slippage": 0.0,
+                "mean_slippage_cost": 0.0,
+                "mean_bad_debt": 0.0,
+                "cvar99_bad_debt": 0.0,
+                "cvar99_ratio": 0.0,
+                "mean_min_hf": float(np.mean(min_hfs[mask])) if cnt > 0 else float("nan"),
+                "share_of_total_bad_debt": 0.0,
+            }
+
+        crunch_regimes = {
+            "n_sims": n_sims,
+            "haircut_pct": haircut_pct,
+            "initial_debt_usd": init_debt_usd,
+            "normal": _pruned_group(~crunch_mask),
+            "crunch": _pruned_group(crunch_mask),
+            "all": _pruned_group(np.ones(n_sims, dtype=bool)),
+        }
+
+    return {
+        "status": "INFEASIBLE",
+        "optimal_scale": 0.0,
+        "debt_ceiling_usd": 0.0,
+        "debt_ceiling_flex": 0.0,
+        "at_upper_bound": False,
+        "iterations": 0,
+        "binding_constraints": format_violations(violations, config.use_ci_upper_bound),
+        "violated_metrics": tuple(v[0] for v in violations),
+        "metrics": min_metrics,
+        "min_scale_metrics": min_metrics,
+        "crunch_regimes": crunch_regimes,
+        "min_scale_crunch_regimes": crunch_regimes,
+        "effective_liquidity_history": eff_liq_history,
+    }
+
+
 def find_max_debt_ceiling(
     price_paths: np.ndarray,
     ltv: float,
@@ -704,6 +916,8 @@ def find_max_debt_ceiling(
     max_iter: int = 12,
     rel_tol: float = 0.02,
     max_debt_to_liquidity_ratio: float = 1.0,
+    precomputed_context: dict | None = None,
+    hf_breach_prune_threshold: float | None = None,
 ) -> dict:
     """Solve for the endogenous liquidity-anchored maximum safe Debt Ceiling via log-space binary search."""
     config.validate()
@@ -741,6 +955,39 @@ def find_max_debt_ceiling(
         if not math.isfinite(upper_scale) or upper_scale < min_scale_f:
             raise ValueError("max_scale phải là số hữu hạn >= min_scale.")
 
+    ctx = (
+        precomputed_context
+        if isinstance(precomputed_context, dict)
+        else precompute_simulation_context(
+            price_paths=price_paths,
+            config=config,
+            oracle_anchor_price=oracle_anchor_price,
+            flex_price_paths=flex_price_paths,
+        )
+    )
+
+    if hf_breach_prune_threshold is not None and config.max_hf_breach_probability is not None:
+        hf_inv = evaluate_hf_breach_invariance(
+            ltv=ltv_f,
+            lt=float(config.liquidation_threshold),
+            config=config,
+            base_borrower_population=base_borrower_population,
+            precomputed_context=ctx,
+        )
+        hf_val = hf_inv["p_hf_breach_ci95_high"] if config.use_ci_upper_bound else hf_inv["p_hf_breach"]
+        effective_prune_limit = max(float(config.max_hf_breach_probability), float(hf_breach_prune_threshold))
+        if hf_val > effective_prune_limit:
+            return _build_hf_breach_pruned_result(
+                ltv=ltv_f,
+                lt=float(config.liquidation_threshold),
+                lb=float(config.liquidation_bonus),
+                config=config,
+                base_borrower_population=base_borrower_population,
+                min_scale=min_scale_f,
+                precomputed_context=ctx,
+                hf_inv=hf_inv,
+            )
+
     def _eval_scale(scale: float) -> tuple[bool, dict, list[tuple[str, float, float]], dict, ModelConfig]:
         scaled_pop = scale_borrower_population(base_borrower_population, scale)
         scale_cfg = replace(config, borrower_collateral_scale=float(scale))
@@ -751,6 +998,7 @@ def find_max_debt_ceiling(
             borrower_population=scaled_pop,
             oracle_anchor_price=oracle_anchor_price,
             flex_price_paths=flex_price_paths,
+            precomputed_context=ctx,
         )
         metrics = summarize_portfolio_simulation(agent_res, ltv, scale_cfg, compute_cvar_ci=False)
         violations = evaluate_feasibility(metrics, scale_cfg)
@@ -966,6 +1214,59 @@ def compute_ltv_debt_ceiling_curve(
     return pd.DataFrame(rows, columns=_DEBT_CEILING_CURVE_COLUMNS).sort_values("LTV").reset_index(drop=True)
 
 
+_HIER_WORKER_STATE: dict = {}
+
+
+def _init_hierarchical_worker(
+    price_paths: np.ndarray,
+    config: ModelConfig,
+    base_borrower_population: dict,
+    oracle_anchor_price: float | None,
+    flex_price_paths: np.ndarray | None,
+    min_scale: float,
+    max_scale: float | None,
+    max_iter: int,
+    rel_tol: float,
+    precomputed_context: dict,
+) -> None:
+    """Initialize per-process read-only state for Windows-safe ProcessPoolExecutor."""
+    global _HIER_WORKER_STATE
+    _HIER_WORKER_STATE = {
+        "price_paths": price_paths,
+        "config": config,
+        "base_borrower_population": base_borrower_population,
+        "oracle_anchor_price": oracle_anchor_price,
+        "flex_price_paths": flex_price_paths,
+        "min_scale": float(min_scale),
+        "max_scale": max_scale,
+        "max_iter": int(max_iter),
+        "rel_tol": float(rel_tol),
+        "precomputed_context": precomputed_context,
+    }
+
+
+def _eval_hierarchical_bundle(bundle: tuple[float, float, float]) -> tuple[tuple[float, float, float], dict]:
+    """Evaluate one (LTV, LT, LB) bundle inside worker process without touching UI."""
+    ltv, lt, lb = bundle
+    st = _HIER_WORKER_STATE
+    bundle_cfg = replace(st["config"], liquidation_threshold=lt, liquidation_bonus=lb)
+    dc_res = find_max_debt_ceiling(
+        price_paths=st["price_paths"],
+        ltv=ltv,
+        config=bundle_cfg,
+        base_borrower_population=st["base_borrower_population"],
+        oracle_anchor_price=st["oracle_anchor_price"],
+        flex_price_paths=st["flex_price_paths"],
+        min_scale=st["min_scale"],
+        max_scale=st["max_scale"],
+        max_iter=st["max_iter"],
+        rel_tol=st["rel_tol"],
+        precomputed_context=st["precomputed_context"],
+        hf_breach_prune_threshold=None,
+    )
+    return (float(ltv), float(lt), float(lb)), dc_res
+
+
 def optimize_hierarchical_ltv_debt_ceiling(
     price_paths: np.ndarray,
     config: ModelConfig,
@@ -980,6 +1281,8 @@ def optimize_hierarchical_ltv_debt_ceiling(
     max_iter: int = 10,
     rel_tol: float = 0.02,
     progress_callback=None,
+    n_jobs: int | None = None,
+    prune_hf_breach_threshold: float | None = 0.20,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Two-step hierarchical optimization for (LTV, Max Debt Ceiling*) with endogenous (LT*, LB*).
 
@@ -1061,24 +1364,128 @@ def optimize_hierarchical_ltv_debt_ceiling(
     optimal_crunch_by_bundle = {}
     effective_liquidity_history: list[float] = []
     total_valid = len(valid_bundles)
-    for idx, (ltv, lt, lb) in enumerate(valid_bundles, start=1):
-        if progress_callback is not None:
-            progress_callback(idx, total_valid, f"LTV {ltv:.0%} · LT {lt:.0%} · LB {lb:.0%}")
 
-        bundle_cfg = replace(config, liquidation_threshold=lt, liquidation_bonus=lb)
-        dc_res = find_max_debt_ceiling(
-            price_paths=price_paths,
-            ltv=ltv,
-            config=bundle_cfg,
-            base_borrower_population=base_borrower_population,
-            oracle_anchor_price=oracle_anchor_price,
-            flex_price_paths=flex_price_paths,
-            min_scale=min_scale,
-            max_scale=max_scale,
-            max_iter=max_iter,
-            rel_tol=rel_tol,
-        )
+    ctx = precompute_simulation_context(
+        price_paths=price_paths,
+        config=config,
+        oracle_anchor_price=oracle_anchor_price,
+        flex_price_paths=flex_price_paths,
+    )
+
+    # Upgrade 1: Exact P(HF Breach) invariance pre-screening per unique (LTV, LT)
+    hf_cache: dict[tuple[float, float], tuple[bool, dict]] = {}
+    if prune_hf_breach_threshold is not None and config.max_hf_breach_probability is not None:
+        effective_prune_limit = max(float(config.max_hf_breach_probability), float(prune_hf_breach_threshold))
+        for ltv, lt, _ in valid_bundles:
+            pair = (float(ltv), float(lt))
+            if pair not in hf_cache:
+                hf_inv = evaluate_hf_breach_invariance(
+                    ltv=float(ltv),
+                    lt=float(lt),
+                    config=config,
+                    base_borrower_population=base_borrower_population,
+                    precomputed_context=ctx,
+                )
+                hf_val = hf_inv["p_hf_breach_ci95_high"] if config.use_ci_upper_bound else hf_inv["p_hf_breach"]
+                hf_cache[pair] = (hf_val > effective_prune_limit, hf_inv)
+
+    bundle_results: dict[tuple[float, float, float], dict] = {}
+    bundles_to_sim: list[tuple[float, float, float]] = []
+    completed_count = 0
+
+    for ltv, lt, lb in valid_bundles:
+        pair = (float(ltv), float(lt))
+        if pair in hf_cache and hf_cache[pair][0]:
+            bundle_key_loop = (float(ltv), float(lt), float(lb))
+            bundle_cfg = replace(config, liquidation_threshold=lt, liquidation_bonus=lb)
+            bundle_results[bundle_key_loop] = _build_hf_breach_pruned_result(
+                ltv=float(ltv),
+                lt=float(lt),
+                lb=float(lb),
+                config=bundle_cfg,
+                base_borrower_population=base_borrower_population,
+                min_scale=float(min_scale),
+                precomputed_context=ctx,
+                hf_inv=hf_cache[pair][1],
+            )
+            completed_count += 1
+            if progress_callback is not None:
+                progress_callback(completed_count, total_valid, f"LTV {ltv:.0%} · LT {lt:.0%} · LB {lb:.0%} (lọc nhanh)")
+        else:
+            bundles_to_sim.append((float(ltv), float(lt), float(lb)))
+
+    # Upgrade 2: Multi-core ProcessPoolExecutor for remaining (LTV, LT, LB) bundles
+    if bundles_to_sim:
+        if n_jobs is not None:
+            workers = max(1, int(n_jobs))
+        elif len(bundles_to_sim) >= 4 and int(price_paths.shape[1]) >= 1000:
+            workers = min(max(1, (os.cpu_count() or 2) - 1), 8, len(bundles_to_sim))
+        else:
+            workers = 1
+
+        main_mod = sys.modules.get("__main__")
+        main_file = getattr(main_mod, "__file__", None)
+        can_spawn = bool(main_file) and os.path.isfile(str(main_file))
+        use_parallel = workers > 1 and len(bundles_to_sim) >= 2 and can_spawn
+        if use_parallel:
+            try:
+                with ProcessPoolExecutor(
+                    max_workers=workers,
+                    initializer=_init_hierarchical_worker,
+                    initargs=(
+                        price_paths,
+                        config,
+                        base_borrower_population,
+                        oracle_anchor_price,
+                        flex_price_paths,
+                        min_scale,
+                        max_scale,
+                        max_iter,
+                        rel_tol,
+                        ctx,
+                    ),
+                ) as executor:
+                    futures = {executor.submit(_eval_hierarchical_bundle, b): b for b in bundles_to_sim}
+                    for fut in as_completed(futures):
+                        b_key, dc_res = fut.result()
+                        bundle_results[b_key] = dc_res
+                        completed_count += 1
+                        if progress_callback is not None:
+                            progress_callback(
+                                completed_count,
+                                total_valid,
+                                f"LTV {b_key[0]:.0%} · LT {b_key[1]:.0%} · LB {b_key[2]:.0%}",
+                            )
+            except (PermissionError, OSError, RuntimeError):
+                use_parallel = False
+
+        if not use_parallel:
+            for ltv, lt, lb in bundles_to_sim:
+                b_key = (float(ltv), float(lt), float(lb))
+                if b_key in bundle_results:
+                    continue
+                completed_count += 1
+                if progress_callback is not None:
+                    progress_callback(completed_count, total_valid, f"LTV {ltv:.0%} · LT {lt:.0%} · LB {lb:.0%}")
+                bundle_cfg = replace(config, liquidation_threshold=lt, liquidation_bonus=lb)
+                bundle_results[b_key] = find_max_debt_ceiling(
+                    price_paths=price_paths,
+                    ltv=ltv,
+                    config=bundle_cfg,
+                    base_borrower_population=base_borrower_population,
+                    oracle_anchor_price=oracle_anchor_price,
+                    flex_price_paths=flex_price_paths,
+                    min_scale=min_scale,
+                    max_scale=max_scale,
+                    max_iter=max_iter,
+                    rel_tol=rel_tol,
+                    precomputed_context=ctx,
+                    hf_breach_prune_threshold=None,
+                )
+
+    for ltv, lt, lb in valid_bundles:
         bundle_key_loop = (float(ltv), float(lt), float(lb))
+        dc_res = bundle_results[bundle_key_loop]
         min_metrics_by_bundle[bundle_key_loop] = dc_res["min_scale_metrics"]
         optimal_metrics_by_bundle[bundle_key_loop] = dc_res["metrics"]
         min_crunch_by_bundle[bundle_key_loop] = dc_res.get("min_scale_crunch_regimes")

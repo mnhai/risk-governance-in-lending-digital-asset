@@ -9,6 +9,7 @@ import streamlit as st
 from agent_engine import generate_borrower_population
 from config import ModelConfig
 from main import (
+    build_baseline_cache_key,
     build_unified_ltv_results_table,
     comprehensive_risk_sensitivity,
     fetch_market_and_onchain_snapshot,
@@ -496,13 +497,31 @@ if run_optimizer:
                     opt_base_pop = generate_borrower_population(replace(opt_cfg, borrower_collateral_scale=1.0))
 
                     has_haircut_run = opt_cfg.liquidity_haircut_pct > 0.0
+                    baseline_cache = st.session_state.setdefault("baseline_opt_cache", {})
+                    baseline_cache_key = build_baseline_cache_key(
+                        snapshot=snapshot,
+                        config=opt_cfg,
+                        ltv_values=tuple(opt_ltv_grid),
+                        lt_values=tuple(opt_lt_grid),
+                        lb_values=tuple(opt_lb_grid),
+                        min_scale=opt_min_scale,
+                        max_scale=opt_max_scale,
+                        max_iter=10,
+                        rel_tol=0.025,
+                    )
+                    baseline_cache_hit = has_haircut_run and (baseline_cache_key in baseline_cache)
 
                     def _on_progress(done_idx: int, total_items: int, label: str) -> None:
                         frac = min(max(done_idx / max(total_items, 1), 0.0), 1.0)
-                        if has_haircut_run:
+                        if has_haircut_run and not baseline_cache_hit:
                             progress_bar.progress(
                                 frac * 0.52,
                                 text=f"[1/2 · LP Haircut -{opt_cfg.liquidity_haircut_pct:.0%}] {done_idx}/{total_items}: {label}",
+                            )
+                        elif has_haircut_run:
+                            progress_bar.progress(
+                                frac * 0.95,
+                                text=f"[LP Haircut -{opt_cfg.liquidity_haircut_pct:.0%} · Dùng cache Baseline 0%] {done_idx}/{total_items}: {label}",
                             )
                         else:
                             progress_bar.progress(
@@ -528,29 +547,41 @@ if run_optimizer:
                     baseline_frontier_df = None
                     baseline_summary = None
                     if has_haircut_run:
-                        baseline_cfg = replace(opt_cfg, liquidity_haircut_pct=0.0)
+                        if baseline_cache_hit:
+                            baseline_frontier_df, baseline_summary = baseline_cache[baseline_cache_key]
+                        else:
+                            baseline_cfg = replace(opt_cfg, liquidity_haircut_pct=0.0)
 
-                        def _on_baseline_progress(done_idx: int, total_items: int, label: str) -> None:
-                            frac = min(max(done_idx / max(total_items, 1), 0.0), 1.0)
-                            progress_bar.progress(
-                                0.52 + frac * 0.44,
-                                text=f"[2/2 · Baseline 0% đối chứng] {done_idx}/{total_items}: {label}",
+                            def _on_baseline_progress(done_idx: int, total_items: int, label: str) -> None:
+                                frac = min(max(done_idx / max(total_items, 1), 0.0), 1.0)
+                                progress_bar.progress(
+                                    0.52 + frac * 0.44,
+                                    text=f"[2/2 · Baseline 0% đối chứng] {done_idx}/{total_items}: {label}",
+                                )
+
+                            baseline_frontier_df, _, baseline_summary = optimize_hierarchical_ltv_debt_ceiling(
+                                price_paths=opt_price_paths,
+                                config=baseline_cfg,
+                                base_borrower_population=opt_base_pop,
+                                ltv_values=tuple(opt_ltv_grid),
+                                lt_values=tuple(opt_lt_grid),
+                                lb_values=tuple(opt_lb_grid),
+                                oracle_anchor_price=float(opt_oracle["oracle_price"]),
+                                min_scale=opt_min_scale,
+                                max_scale=opt_max_scale,
+                                max_iter=10,
+                                rel_tol=0.025,
+                                progress_callback=_on_baseline_progress,
                             )
-
-                        baseline_frontier_df, _, baseline_summary = optimize_hierarchical_ltv_debt_ceiling(
-                            price_paths=opt_price_paths,
-                            config=baseline_cfg,
-                            base_borrower_population=opt_base_pop,
-                            ltv_values=tuple(opt_ltv_grid),
-                            lt_values=tuple(opt_lt_grid),
-                            lb_values=tuple(opt_lb_grid),
-                            oracle_anchor_price=float(opt_oracle["oracle_price"]),
-                            min_scale=opt_min_scale,
-                            max_scale=opt_max_scale,
-                            max_iter=10,
-                            rel_tol=0.025,
-                            progress_callback=_on_baseline_progress,
-                        )
+                            if len(baseline_cache) >= 16:
+                                oldest_key = next(iter(baseline_cache))
+                                baseline_cache.pop(oldest_key, None)
+                            baseline_cache[baseline_cache_key] = (baseline_frontier_df, baseline_summary)
+                    else:
+                        if len(baseline_cache) >= 16:
+                            oldest_key = next(iter(baseline_cache))
+                            baseline_cache.pop(oldest_key, None)
+                        baseline_cache[baseline_cache_key] = (frontier_df, opt_summary)
 
                     progress_bar.progress(0.98, text="Đang tổng hợp bảng rủi ro & độ nhạy (0 mô phỏng thêm)...")
 
@@ -624,6 +655,7 @@ if run_optimizer:
                         "max_scale": opt_max_scale,
                         "baseline_frontier_df": baseline_frontier_df,
                         "baseline_summary": baseline_summary,
+                        "baseline_cache_hit": bool(baseline_cache_hit),
                         "timestamp": datetime.now().astimezone().strftime("%d/%m/%Y %H:%M:%S"),
                     }
                 except Exception as opt_err:
